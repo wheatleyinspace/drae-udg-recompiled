@@ -1,0 +1,79 @@
+# Build output
+build/
+out/
+*.exe
+*.dll
+*.obj
+*.o
+*.pdb
+*.ilk
+*.lib
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# IDE
+.vs/
+.vscode/
+*.suo
+*.user
+.idea/
+
+# Generated recomp output
+src/game/recomp/gen/
+RecompiledFuncs/
+
+# OS
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Original binaries (never commit these)
+*.iso
+*.bin
+*.cue
+*.dat
+*.pak
+*.pk3
+*.cpk
+
+# Claude
+.claude/
+
+# IDA-derived Win16 ordinal map. Built locally by tools/ne/idt_to_json.py from
+# an IDA install; it is IDA's data, not ours to redistribute.
+tools/ne/win16_imports.json
+
+# Android & UDG port build/staging/binary outputs
+build-android-port/
+out_game/build/
+android/.gradle/
+android/app/.cxx/
+android/app/build/
+android/app/jni/SDL/
+android/app/jni/dxvk/
+android/local.properties
+android/app/key.jks
+*.apk
+*.jks
+*.so
+*.a
+
+# Android & UDG port build/staging/binary outputs
+build-android-port/
+out_game/build/
+android/.gradle/
+android/app/.cxx/
+android/app/build/
+android/app/jni/SDL/
+android/app/jni/dxvk/
+android/local.properties
+android/app/key.jks
+*.apk
+*.jks
+*.so
+*.a

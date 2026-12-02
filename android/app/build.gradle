@@ -1,0 +1,84 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.wheatleyinspace.draeudg'
+    compileSdk 34
+    ndkVersion "27.2.12479018"
+
+    defaultConfig {
+        applicationId "com.wheatleyinspace.draeudg"
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+
+        externalNativeBuild {
+            cmake {
+                // Pass paths from build_android.sh environment variables
+                // (Gradle inherits the shell environment that ran it)
+                arguments(
+                    "-DPCRECOMP_SRC=${System.env.PCRECOMP_SRC ?: project.rootDir.parent}",
+                    "-DGAME_SRC=${System.env.GAME_SRC ?: project.rootDir.parent + '/out_game/src'}",
+                    "-DANDROID_STL=c++_shared",
+                    "-DANDROID_PLATFORM=android-24"
+                )
+                abiFilters "arm64-v8a"
+            }
+        }
+
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path "jni/CMakeLists.txt"
+            version "3.22.1"
+        }
+    }
+
+    signingConfigs {
+        custom {
+            def ks = file("key.jks")
+            if (ks.exists()) {
+                storeFile ks
+                storePassword "wheatley"
+                keyAlias "wheatley"
+                keyPassword "wheatley"
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+            jniDebuggable true
+            if (file("key.jks").exists()) {
+                signingConfig signingConfigs.custom
+            }
+        }
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+        }
+    }
+
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ['jni/dxvk/lib']
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+dependencies {
+    // No Java-side deps — SDL2 provides the Activity via its own Java files
+    // copied by build_android.sh into app/src/main/java/
+}
