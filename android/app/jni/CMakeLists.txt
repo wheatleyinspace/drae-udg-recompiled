@@ -29,6 +29,19 @@ set(SDL2_DIR     "${CMAKE_CURRENT_SOURCE_DIR}/SDL" CACHE PATH "SDL2 source stage
 # SDL2: build it from source (staged into android/app/jni/SDL by the build script)
 # ---------------------------------------------------------------------------
 add_subdirectory(${SDL2_DIR} ${CMAKE_CURRENT_BINARY_DIR}/SDL-build)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/adrenotools/CMakeLists.txt")
+    set(ADRENOTOOLS_INC "${CMAKE_CURRENT_SOURCE_DIR}/adrenotools/include")
+    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/adrenotools ${CMAKE_CURRENT_BINARY_DIR}/adrenotools-build)
+else()
+    include(FetchContent)
+    FetchContent_Declare(adrenotools
+        GIT_REPOSITORY https://github.com/bylaws/libadrenotools.git
+        GIT_TAG        master
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(adrenotools)
+    set(ADRENOTOOLS_INC "${adrenotools_SOURCE_DIR}/include")
+endif()
 
 # ---------------------------------------------------------------------------
 # Generated recomp sources: the big recomp_funcs_*.c files
@@ -81,6 +94,7 @@ target_include_directories(main PRIVATE
     ${PCRECOMP_SRC}/build/gen                     # recomp_dispatch.h, recomp_funcs.h
     ${PCRECOMP_SRC}/runtime/recomp64_cpu          # cpu64.h, eh64.h
     ${SDL2_DIR}/include                           # SDL.h
+    ${ADRENOTOOLS_INC}
 )
 
 # ---------------------------------------------------------------------------
@@ -138,6 +152,7 @@ target_link_libraries(main PRIVATE
     dxvk_bridge
     dxvk_d3d11
     dxvk_dxgi
+    adrenotools
     SDL2            # SDL2 built from source above
     android         # Android NDK: ANativeActivity, AAsset*, etc.
     log             # __android_log_print

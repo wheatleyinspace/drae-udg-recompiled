@@ -33,6 +33,9 @@
 
 #include <unistd.h>
 #include <pthread.h>
+#include <dlfcn.h>
+#include <sys/system_properties.h>
+#include <adrenotools/driver.h>
 
 static int pfd[2];
 static void *stderr_log_thread(void *arg)
@@ -116,6 +119,36 @@ int SDL_main(int argc, char *argv[])
 {
     (void)argc; (void)argv;
     redirect_stderr_to_logcat();
+    {
+        char vk_hw[PROP_VALUE_MAX] = {0};
+        __system_property_get("ro.hardware.vulkan", vk_hw);
+        const char *nat_dir = getenv("PCRECOMP_NATIVE_LIB_DIR");
+        if (strcmp(vk_hw, "adreno") == 0 && nat_dir && nat_dir[0]) {
+            setenv("TU_DEBUG", "noconform", 1);
+            char nat_slash[512];
+            size_t nlen = strlen(nat_dir);
+            snprintf(nat_slash, sizeof(nat_slash), "%s%s", nat_dir, (nlen > 0 && nat_dir[nlen - 1] == '/') ? "" : "/");
+            void *vk_h = adrenotools_open_libvulkan(
+                RTLD_NOW,
+                ADRENOTOOLS_DRIVER_CUSTOM,
+                SDL_AndroidGetInternalStoragePath(),
+                nat_slash,
+                nat_slash,
+                "libvulkan_turnip.so",
+                NULL,
+                NULL);
+            if (vk_h) {
+                char sdl_env[64], dxvk_env[64];
+                snprintf(sdl_env,  sizeof(sdl_env),  "handle:0x%llx", (unsigned long long)(uintptr_t)vk_h);
+                snprintf(dxvk_env, sizeof(dxvk_env), "0x%llx",        (unsigned long long)(uintptr_t)vk_h);
+                setenv("SDL_VULKAN_LIBRARY", sdl_env, 1);
+                setenv("DXVK_VK_HANDLE",     dxvk_env, 1);
+                ALOGI("Turnip Vulkan driver loaded via libadrenotools (%s)", dxvk_env);
+            } else {
+                ALOGE("adrenotools_open_libvulkan failed, falling back to system libvulkan");
+            }
+        }
+    }
     setenv("DXVK_WSI_DRIVER", "SDL2", 1);
     setenv("DXVK_CONFIG", "d3d11.maxFeatureLevel = 11_0", 1);
     setenv("DXVK_LOG_LEVEL", "none", 1);

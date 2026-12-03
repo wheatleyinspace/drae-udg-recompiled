@@ -37,6 +37,20 @@ if [ ! -f "$P/app/jni/SDL/CMakeLists.txt" ]; then
 else
     echo "      (SDL2 already staged, skipping copy)"
 fi
+python3 -c '
+p = "'"$P"'/app/jni/SDL/src/video/android/SDL_androidvulkan.c"
+s = open(p).read()
+if "handle:0x" not in s:
+    s = s.replace(
+        "    _this->vulkan_config.loader_handle = SDL_LoadObject(path);",
+        "    if (path && SDL_strncmp(path, \"handle:0x\", 9) == 0) {\n        _this->vulkan_config.loader_handle = (void *)(uintptr_t)SDL_strtoull(path + 7, NULL, 16);\n    } else {\n        _this->vulkan_config.loader_handle = SDL_LoadObject(path);\n    }"
+    )
+    s = s.replace(
+        "        SDL_UnloadObject(_this->vulkan_config.loader_handle);",
+        "        if (SDL_strncmp(_this->vulkan_config.loader_path, \"handle:\", 7) != 0) {\n            SDL_UnloadObject(_this->vulkan_config.loader_handle);\n        }"
+    )
+    open(p, "w").write(s)
+'
 # Android SDK location for Gradle
 echo "sdk.dir=$ANDROID_HOME" > "$P/local.properties"
 

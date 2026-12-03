@@ -100,6 +100,25 @@ s7 = open(p7).read()
 s7 = s7.replace("while (status != VK_SUCCESS) {", "while (status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR) {")
 s7 = s7.replace("if (status != VK_SUCCESS)\n      RecreateSwapChain();", "if (status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR)\n      RecreateSwapChain();")
 open(p7, "w").write(s7)
+
+# 6. Support custom libvulkan.so handle via DXVK_VK_HANDLE (for libadrenotools / Turnip on Adreno)
+p8 = "src/vulkan/vulkan_loader.cpp"
+s8 = open(p8).read()
+s8 = s8.replace(
+    "  static std::pair<HMODULE, PFN_vkGetInstanceProcAddr> loadVulkanLibrary() {",
+    """  static std::pair<HMODULE, PFN_vkGetInstanceProcAddr> loadVulkanLibrary() {
+    if (const char* h = ::getenv("DXVK_VK_HANDLE")) {
+      HMODULE library = reinterpret_cast<HMODULE>(std::strtoull(h, nullptr, 16));
+      if (library) {
+        auto proc = GetProcAddress(library, "vkGetInstanceProcAddr");
+        if (proc) {
+          Logger::info(str::format("Vulkan: Found vkGetInstanceProcAddr in DXVK_VK_HANDLE @ 0x", std::hex, reinterpret_cast<uintptr_t>(proc)));
+          return std::make_pair(nullptr, reinterpret_cast<PFN_vkGetInstanceProcAddr>(proc));
+        }
+      }
+    }"""
+)
+open(p8, "w").write(s8)
 '
 rm -rf /tmp/dxvk-build /tmp/dxvk-out
 meson setup /tmp/dxvk-build \

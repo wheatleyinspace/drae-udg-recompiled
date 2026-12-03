@@ -6,6 +6,7 @@ Static x86-64 → ARM64 port of *Danganronpa Another Episode: Ultra Despair Girl
 
 ## Features
 - **Graphics (D3D11 / DXGI → Vulkan):** Win64→AAPCS64 COM bridge (`out_game/src/dxvk_bridge.*`) over DXVK Native v2.5.3 + SDL2 Vulkan WSI, CPU BC1–BC5 texture decompression, and 16:9 aspect-preserving presentation.
+- **Dual GPU Support (Adreno Turnip + Mali):** Automatically detects Adreno (`ro.hardware.vulkan == adreno`) and loads Mesa Turnip (`libvulkan_turnip.so`) via `libadrenotools` with `TU_DEBUG=noconform` (enabling Vulkan 1.3 even on Adreno 610), while Mali and other GPUs use the system Vulkan driver untouched.
 - **Audio (WASAPI → SDL_Audio):** Native `IMMDeviceEnumerator` / `IAudioClient` / `IAudioRenderClient` shim (`out_game/src/wasapi_sdl.*`) outputting 48 kHz stereo PCM.
 - **DualShock 4 / XInput + Mobile Controls (`DualShockOverlayView.java`):**
   - Floating left stick, 8-way D-Pad disc (simultaneous diagonal support for Truth Bullet selection), follow-anchor right camera stick, and **gyroscope aiming** (`Off` / `Aim-only` / `Always`).

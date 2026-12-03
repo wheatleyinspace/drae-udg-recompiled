@@ -2,6 +2,7 @@ package com.wheatleyinspace.draeudg;
 
 import android.graphics.Color;
 import android.os.Bundle;
+import android.system.Os;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.RelativeLayout;
@@ -16,6 +17,9 @@ public class GameActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        try {
+            Os.setenv("PCRECOMP_NATIVE_LIB_DIR", getApplicationInfo().nativeLibraryDir, true);
+        } catch (Exception ignored) {}
         super.onCreate(savedInstanceState);
         if (mLayout != null) {
             mLayout.setBackgroundColor(Color.BLACK);
