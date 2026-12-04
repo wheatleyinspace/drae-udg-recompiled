@@ -10,4 +10,3 @@ local.properties
 # SDL2 staged source (populated by build_android_port.sh)
 app/jni/SDL/
 app/src/main/java/org/libsdl/
-app/src/main/res/mipmap-*/
