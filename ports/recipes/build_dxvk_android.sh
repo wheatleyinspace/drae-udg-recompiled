@@ -92,7 +92,91 @@ p6 = "src/dxvk/dxvk_context.cpp"
 s6 = open(p6).read()
 s6 = s6.replace("descriptorInfo.buffer.buffer = VK_NULL_HANDLE;", "descriptorInfo.buffer.buffer = m_common->dummyResources().bufferHandle();")
 s6 = s6.replace("buffers[i] = VK_NULL_HANDLE;", "buffers[i] = m_common->dummyResources().bufferHandle();")
+s6 = s6.replace("descriptorInfo.image.imageView = VK_NULL_HANDLE;\n              descriptorInfo.image.imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;",
+                "descriptorInfo.image.imageView = (binding.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLER) ? VkImageView(VK_NULL_HANDLE) : m_common->dummyResources().imageViewHandle(binding.viewType);\n              descriptorInfo.image.imageLayout = VK_IMAGE_LAYOUT_UNDEFINED;")
+s6 = s6.replace("descriptorInfo.texelBuffer = VK_NULL_HANDLE;", "descriptorInfo.texelBuffer = m_common->dummyResources().bufferViewHandle();")
 open(p6, "w").write(s6)
+
+# 4b. Add dummy imageViewHandle / bufferViewHandle to DxvkUnboundResources (for Mali without nullDescriptor)
+pu_h = "src/dxvk/dxvk_unbound.h"
+su_h = open(pu_h).read()
+su_h = su_h.replace("#include <mutex>", "#include <array>\n#include <mutex>")
+su_h = su_h.replace(
+    "    VkSampler samplerHandle();",
+    "    VkSampler samplerHandle();\n    VkImageView imageViewHandle(VkImageViewType viewType);\n    VkBufferView bufferViewHandle();"
+)
+su_h = su_h.replace(
+    "    std::atomic<VkBuffer>   m_bufferHandle  = { VK_NULL_HANDLE };",
+    "    std::atomic<VkBuffer>   m_bufferHandle  = { VK_NULL_HANDLE };\n    std::atomic<VkBufferView> m_bufferViewHandle = { VK_NULL_HANDLE };\n    std::array<Rc<DxvkImageView>, 3> m_dummyImageViews;"
+)
+su_h = su_h.replace(
+    "    Rc<DxvkBuffer>          m_buffer;",
+    "    Rc<DxvkBuffer>          m_buffer;\n    Rc<DxvkBufferView>      m_bufferView;"
+)
+open(pu_h, "w").write(su_h)
+
+pu_c = "src/dxvk/dxvk_unbound.cpp"
+su_c = open(pu_c).read()
+methods = """
+  VkImageView DxvkUnboundResources::imageViewHandle(VkImageViewType viewType) {
+    uint32_t idx = (viewType == VK_IMAGE_VIEW_TYPE_1D || viewType == VK_IMAGE_VIEW_TYPE_1D_ARRAY) ? 0u
+                 : (viewType == VK_IMAGE_VIEW_TYPE_3D) ? 2u : 1u;
+    std::lock_guard lock(m_mutex);
+    if (!m_dummyImageViews[idx]) {
+      DxvkImageCreateInfo imgInfo;
+      imgInfo.type = (idx == 0u) ? VK_IMAGE_TYPE_1D : (idx == 2u) ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+      imgInfo.format = VK_FORMAT_R8G8B8A8_UNORM;
+      imgInfo.flags = (idx == 1u) ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0u;
+      imgInfo.sampleCount = VK_SAMPLE_COUNT_1_BIT;
+      imgInfo.extent = { 1u, 1u, 1u };
+      imgInfo.numLayers = (idx == 1u) ? 6u : 1u;
+      imgInfo.mipLevels = 1u;
+      imgInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+      imgInfo.stages = m_device->getShaderPipelineStages();
+      imgInfo.access = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+      imgInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+      imgInfo.layout = VK_IMAGE_LAYOUT_GENERAL;
+      imgInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+      imgInfo.debugName = "Null image";
+      Rc<DxvkImage> img = m_device->createImage(imgInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+
+      DxvkImageViewKey vk;
+      vk.viewType = (idx == 0u) ? VK_IMAGE_VIEW_TYPE_1D : (idx == 2u) ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
+      vk.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+      vk.format = VK_FORMAT_R8G8B8A8_UNORM;
+      vk.aspects = VK_IMAGE_ASPECT_COLOR_BIT;
+      vk.mipIndex = 0u;
+      vk.mipCount = 1u;
+      vk.layerIndex = 0u;
+      vk.layerCount = (idx == 1u) ? 6u : 1u;
+      m_dummyImageViews[idx] = img->createView(vk);
+    }
+    return m_dummyImageViews[idx]->handle(viewType);
+  }
+
+  VkBufferView DxvkUnboundResources::bufferViewHandle() {
+    VkBufferView bv = m_bufferViewHandle.load();
+    if (likely(bv != VK_NULL_HANDLE))
+      return bv;
+    bufferHandle();
+    std::lock_guard lock(m_mutex);
+    bv = m_bufferViewHandle.load();
+    if (bv)
+      return bv;
+    DxvkBufferViewKey key;
+    key.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+    key.usage = VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT;
+    key.offset = 0u;
+    key.size = 256u;
+    m_bufferView = m_buffer->createView(key);
+    bv = m_bufferView->handle();
+    m_bufferViewHandle.store(bv, std::memory_order_release);
+    return bv;
+  }
+"""
+pos = su_c.rfind("}")
+su_c = su_c[:pos] + methods + "\n}\n"
+open(pu_c, "w").write(su_c)
 
 # 5. Do not recreate swapchain on VK_SUBOPTIMAL_KHR (Android preTransform causes suboptimal every frame -> 20fps lag)
 p7 = "src/d3d11/d3d11_swapchain.cpp"
