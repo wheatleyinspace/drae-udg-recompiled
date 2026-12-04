@@ -10,12 +10,13 @@ Static x86-64 → ARM64 port of *Danganronpa Another Episode: Ultra Despair Girl
 - **Audio (WASAPI → SDL_Audio):** Native `IMMDeviceEnumerator` / `IAudioClient` / `IAudioRenderClient` shim (`out_game/src/wasapi_sdl.*`) outputting 48 kHz stereo PCM.
 - **DualShock 4 / XInput + Mobile Controls (`DualShockOverlayView.java`):**
   - Floating left stick, 8-way D-Pad disc (simultaneous diagonal support for Truth Bullet selection), follow-anchor right camera stick, and **gyroscope aiming** (`Off` / `Aim-only` / `Always`).
-  - Smart `AIM (L2)` (hold to release, or quick-tap to lock until `FIRE` release).
+  - Smart `AIM (L2)` (hold to release, or quick-tap to lock until `FIRE` release), explicit top `L2`/`R2` triggers, and optional `AIM+FIRE` combo button.
   - Built-in **HUD Layout & Sensitivity Editor (`CFG`)** with drag-to-move, per-button scaling, add/remove toggles, camera speed unlock (`ov_fast_norm_stick`), and `SharedPreferences` persistence.
   - Physical controller support via `SDL_GameController`.
 
 ## Dependencies
-- **[pcrecomp](https://github.com/sp00nznet/pcrecomp)** — x64 CPU/SEH runtime (`runtime/recomp64_cpu`) and static recompiler lifter. Automatically fetched via CMake `FetchContent` if `PCRECOMP_SRC` (or `third_party/pcrecomp` submodule) is not provided.
+- **[pcrecomp](https://github.com/sp00nznet/pcrecomp)** — x64 CPU/SEH runtime (`runtime/recomp64_cpu`) and static recompiler lifter (included as `third_party/pcrecomp` submodule, or fetched automatically via CMake `FetchContent` / `PCRECOMP_SRC`).
+- **[libadrenotools](https://github.com/bylaws/libadrenotools)** — Loads custom Turnip Vulkan driver (`libvulkan_turnip.so`) on Adreno GPUs (fetched automatically via CMake `FetchContent` if not present).
 
 ## Repository Structure
 - `out_game/` — Game-specific Win64 HLE, overrides (`hle64.c`, `overrides64.c`), DXVK bridge, WASAPI shim, and Android entry point (`main_android.c`).
@@ -23,7 +24,8 @@ Static x86-64 → ARM64 port of *Danganronpa Another Episode: Ultra Despair Girl
 - `ports/recipes/` — Docker/NDK build recipes for DXVK Native (`build_dxvk_android.sh`) and the Android APK (`build_android_port.sh`).
 
 ## Building (Android)
-1. Use [pcrecomp](https://github.com/sp00nznet/pcrecomp) to lift your legal game executable into `recomp_funcs_*.c`.
+1. Clone with submodules (`git clone --recursive ...`) and use [pcrecomp](https://github.com/sp00nznet/pcrecomp) to lift your legal `game.exe` into `recomp_funcs_*.c` (`build/gen/`).
 2. Build DXVK Native for Android using `ports/recipes/build_dxvk_android.sh`.
-3. Build the APK via `ports/recipes/build_android_port.sh` inside the Android NDK/SDK environment (set `PCRECOMP_SRC` to use a local `pcrecomp` checkout, or let CMake fetch it automatically).
-4. Place your game data on the device at `/sdcard/udg/`.
+3. Optionally place a Mesa Turnip driver binary at `android/app/jni/dxvk/lib/arm64-v8a/libvulkan_turnip.so` for Adreno devices.
+4. Build the APK via `ports/recipes/build_android_port.sh` inside the Android NDK/SDK environment.
+5. Copy `game.exe` and `en/a1.cpk`..`a5.cpk` from your legal Steam copy to `/sdcard/draeudg/` (or `/sdcard/Android/data/com.wheatleyinspace.draeudg/files/`, `/sdcard/pcrecomp/`, `/sdcard/Download/`).
