@@ -123,6 +123,45 @@ static inline uint8_t clamp_u8(int v)
     return (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
 }
 
+#ifdef __aarch64__
+static inline void neon_yuv8_to_bgra(int16x8_t Y, int16x8_t U, int16x8_t V, uint8_t *dst)
+{
+    int16x4_t v_298 = vdup_n_s16(298);
+    int16x4_t v_516 = vdup_n_s16(516);
+    int16x4_t v_100 = vdup_n_s16(100);
+    int16x4_t v_208 = vdup_n_s16(208);
+    int16x4_t v_409 = vdup_n_s16(409);
+    int32x4_t v_128 = vdupq_n_s32(128);
+
+    int16x4_t Y_lo = vget_low_s16(Y),  Y_hi = vget_high_s16(Y);
+    int16x4_t U_lo = vget_low_s16(U),  U_hi = vget_high_s16(U);
+    int16x4_t V_lo = vget_low_s16(V),  V_hi = vget_high_s16(V);
+
+    int32x4_t C_lo = vaddq_s32(vmull_s16(Y_lo, v_298), v_128);
+    int32x4_t C_hi = vaddq_s32(vmull_s16(Y_hi, v_298), v_128);
+
+    int32x4_t B_lo = vshrq_n_s32(vmlal_s16(C_lo, U_lo, v_516), 8);
+    int32x4_t B_hi = vshrq_n_s32(vmlal_s16(C_hi, U_hi, v_516), 8);
+
+    int32x4_t G_lo = vshrq_n_s32(vmlsl_s16(vmlsl_s16(C_lo, U_lo, v_100), V_lo, v_208), 8);
+    int32x4_t G_hi = vshrq_n_s32(vmlsl_s16(vmlsl_s16(C_hi, U_hi, v_100), V_hi, v_208), 8);
+
+    int32x4_t R_lo = vshrq_n_s32(vmlal_s16(C_lo, V_lo, v_409), 8);
+    int32x4_t R_hi = vshrq_n_s32(vmlal_s16(C_hi, V_hi, v_409), 8);
+
+    int16x8_t B16 = vcombine_s16(vqmovn_s32(B_lo), vqmovn_s32(B_hi));
+    int16x8_t G16 = vcombine_s16(vqmovn_s32(G_lo), vqmovn_s32(G_hi));
+    int16x8_t R16 = vcombine_s16(vqmovn_s32(R_lo), vqmovn_s32(R_hi));
+
+    uint8x8x4_t bgra;
+    bgra.val[0] = vqmovun_s16(B16);
+    bgra.val[1] = vqmovun_s16(G16);
+    bgra.val[2] = vqmovun_s16(R16);
+    bgra.val[3] = vdup_n_u8(255);
+    vst4_u8(dst, bgra);
+}
+#endif
+
 static void yuv420_to_bgra(
     const uint8_t *buf, size_t buf_sz,
     int color_fmt, int stride, int slice_h,
@@ -168,12 +207,6 @@ static void yuv420_to_bgra(
 #ifdef __aarch64__
             int16x8_t v_16 = vdupq_n_s16(16);
             int16x8_t v_128 = vdupq_n_s16(128);
-            int16x8_t v_298 = vdupq_n_s16(298);
-            int16x8_t v_516 = vdupq_n_s16(516);
-            int16x8_t v_100 = vdupq_n_s16(100);
-            int16x8_t v_208 = vdupq_n_s16(208);
-            int16x8_t v_409 = vdupq_n_s16(409);
-            uint8x8_t v_a = vdup_n_u8(255);
             for (; i + 8 <= w; i += 8) {
                 uint8x8_t y8 = vld1_u8(py + i);
                 int16x8_t Y = vmaxq_s16(vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(y8)), v_16), vdupq_n_s16(0));
@@ -188,17 +221,7 @@ static void yuv420_to_bgra(
                 int16x8_t U = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(uu.val[0])), v_128);
                 int16x8_t V = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vv.val[0])), v_128);
 
-                int16x8_t C = vmulq_s16(v_298, Y);
-                int16x8_t B = vshrq_n_s16(vaddq_s16(C, vmulq_s16(v_516, U)), 8);
-                int16x8_t G = vshrq_n_s16(vsubq_s16(vsubq_s16(C, vmulq_s16(v_100, U)), vmulq_s16(v_208, V)), 8);
-                int16x8_t R = vshrq_n_s16(vaddq_s16(C, vmulq_s16(v_409, V)), 8);
-
-                uint8x8x4_t bgra;
-                bgra.val[0] = vqmovun_s16(B);
-                bgra.val[1] = vqmovun_s16(G);
-                bgra.val[2] = vqmovun_s16(R);
-                bgra.val[3] = v_a;
-                vst4_u8(dst, bgra);
+                neon_yuv8_to_bgra(Y, U, V, dst);
                 dst += 32;
             }
 #endif
@@ -220,12 +243,6 @@ static void yuv420_to_bgra(
 #ifdef __aarch64__
             int16x8_t v_16 = vdupq_n_s16(16);
             int16x8_t v_128 = vdupq_n_s16(128);
-            int16x8_t v_298 = vdupq_n_s16(298);
-            int16x8_t v_516 = vdupq_n_s16(516);
-            int16x8_t v_100 = vdupq_n_s16(100);
-            int16x8_t v_208 = vdupq_n_s16(208);
-            int16x8_t v_409 = vdupq_n_s16(409);
-            uint8x8_t v_a = vdup_n_u8(255);
             for (; i + 8 <= w; i += 8) {
                 uint8x8_t y8 = vld1_u8(py + i);
                 int16x8_t Y = vmaxq_s16(vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(y8)), v_16), vdupq_n_s16(0));
@@ -237,17 +254,7 @@ static void yuv420_to_bgra(
                 int16x8_t U = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(uu.val[0])), v_128);
                 int16x8_t V = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vv.val[0])), v_128);
 
-                int16x8_t C = vmulq_s16(v_298, Y);
-                int16x8_t B = vshrq_n_s16(vaddq_s16(C, vmulq_s16(v_516, U)), 8);
-                int16x8_t G = vshrq_n_s16(vsubq_s16(vsubq_s16(C, vmulq_s16(v_100, U)), vmulq_s16(v_208, V)), 8);
-                int16x8_t R = vshrq_n_s16(vaddq_s16(C, vmulq_s16(v_409, V)), 8);
-
-                uint8x8x4_t bgra;
-                bgra.val[0] = vqmovun_s16(B);
-                bgra.val[1] = vqmovun_s16(G);
-                bgra.val[2] = vqmovun_s16(R);
-                bgra.val[3] = v_a;
-                vst4_u8(dst, bgra);
+                neon_yuv8_to_bgra(Y, U, V, dst);
                 dst += 32;
             }
 #endif
