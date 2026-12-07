@@ -462,21 +462,23 @@ static void ov_fast_movie_update(CPU *c)
         return;
     }
 
-    void *dst = NULL;
-    uint32_t size = 0, pitch = 0;
-    c->rcx = (uint64_t)(uintptr_t)&dst;
-    c->rdx = (uint64_t)(uintptr_t)&size;
-    c->r8  = (uint64_t)(uintptr_t)&pitch;
-    call_guest_helper(c, L_000140128DF0); /* MapTex */
-    if (dst && pitch && size) {
-        uint32_t uv = rd32(OV_GVA(0x805FFCull));
-        int vw = (int)((uv & 0xFFFFu) / 16u);
-        int vh = (int)(((uv >> 16) & 0xFFFFu) / 16u);
-        if (vw <= 0 || vh <= 0) { vw = 1280; vh = 720; }
-        android_mp4_pop_frame((uint8_t *)dst, pitch, vw, vh, 1, 0);
-    }
-    if (dst) {
-        call_guest_helper(c, L_000140128E90); /* UnmapTex */
+    if (android_mp4_has_frame()) {
+        void *dst = NULL;
+        uint32_t size = 0, pitch = 0;
+        c->rcx = (uint64_t)(uintptr_t)&dst;
+        c->rdx = (uint64_t)(uintptr_t)&size;
+        c->r8  = (uint64_t)(uintptr_t)&pitch;
+        call_guest_helper(c, L_000140128DF0); /* MapTex */
+        if (dst && pitch && size) {
+            uint32_t uv = rd32(OV_GVA(0x805FFCull));
+            int vw = (int)((uv & 0xFFFFu) / 16u);
+            int vh = (int)(((uv >> 16) & 0xFFFFu) / 16u);
+            if (vw <= 0 || vh <= 0) { vw = 1280; vh = 720; }
+            android_mp4_pop_frame((uint8_t *)dst, pitch, vw, vh, 1, 0);
+        }
+        if (dst) {
+            call_guest_helper(c, L_000140128E90); /* UnmapTex */
+        }
     }
 
     c->rcx = 0;

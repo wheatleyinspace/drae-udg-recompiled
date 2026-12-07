@@ -6,6 +6,18 @@
 #include <media/NdkMediaExtractor.h>
 #include <media/NdkMediaFormat.h>
 
+#ifdef __aarch64__
+#include <arm_neon.h>
+#endif
+
+extern "C" {
+void     wasapi_movie_start(int src_rate);
+void     wasapi_movie_stop(void);
+uint32_t wasapi_movie_queued_frames(void);
+int64_t  wasapi_movie_played_us(void);
+int      wasapi_movie_write(const int16_t *pcm, int frames, int channels);
+}
+
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/syscall.h>
@@ -83,10 +95,8 @@ struct PlayerState {
 
     // Master clock
     std::mutex audio_mtx;
-    SDL_AudioDeviceID audio_dev = 0;
     int audio_rate = 48000;
     int audio_channels = 2;
-    uint64_t total_queued_bytes = 0;
     int64_t audio_base_pts_us = 0;
     bool audio_clock_started = false;
 
@@ -152,11 +162,45 @@ static void yuv420_to_bgra(
 
         if (is_planar) {
             int uv_stride = stride / 2;
-            const uint8_t *pu = u_plane + (size_t)cy * uv_stride;
-            const uint8_t *pv = v_plane + (size_t)cy * uv_stride;
-            for (int i = 0; i < w; ++i) {
-                int sx = crop_l + i;
-                int cx = sx >> 1;
+            const uint8_t *pu = u_plane + (size_t)cy * uv_stride + (crop_l >> 1);
+            const uint8_t *pv = v_plane + (size_t)cy * uv_stride + (crop_l >> 1);
+            int i = 0;
+#ifdef __aarch64__
+            int16x8_t v_16 = vdupq_n_s16(16);
+            int16x8_t v_128 = vdupq_n_s16(128);
+            int16x8_t v_298 = vdupq_n_s16(298);
+            int16x8_t v_516 = vdupq_n_s16(516);
+            int16x8_t v_100 = vdupq_n_s16(100);
+            int16x8_t v_208 = vdupq_n_s16(208);
+            int16x8_t v_409 = vdupq_n_s16(409);
+            uint8x8_t v_a = vdup_n_u8(255);
+            for (; i + 8 <= w; i += 8) {
+                uint8x8_t y8 = vld1_u8(py + i);
+                int16x8_t Y = vmaxq_s16(vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(y8)), v_16), vdupq_n_s16(0));
+
+                uint8x8_t u4 = vld1_u8(pu + (i >> 1));
+                uint8x8_t v4 = vld1_u8(pv + (i >> 1));
+                uint8x8x2_t uu = vzip_u8(u4, u4);
+                uint8x8x2_t vv = vzip_u8(v4, v4);
+                int16x8_t U = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(uu.val[0])), v_128);
+                int16x8_t V = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vv.val[0])), v_128);
+
+                int16x8_t C = vmulq_s16(v_298, Y);
+                int16x8_t B = vshrq_n_s16(vaddq_s16(C, vmulq_s16(v_516, U)), 8);
+                int16x8_t G = vshrq_n_s16(vsubq_s16(vsubq_s16(C, vmulq_s16(v_100, U)), vmulq_s16(v_208, V)), 8);
+                int16x8_t R = vshrq_n_s16(vaddq_s16(C, vmulq_s16(v_409, V)), 8);
+
+                uint8x8x4_t bgra;
+                bgra.val[0] = vqmovun_s16(B);
+                bgra.val[1] = vqmovun_s16(G);
+                bgra.val[2] = vqmovun_s16(R);
+                bgra.val[3] = v_a;
+                vst4_u8(dst, bgra);
+                dst += 32;
+            }
+#endif
+            for (; i < w; ++i) {
+                int cx = i >> 1;
                 int Y = (int)py[i] - 16;
                 int U = (int)pu[cx] - 128;
                 int V = (int)pv[cx] - 128;
@@ -168,10 +212,43 @@ static void yuv420_to_bgra(
                 dst += 4;
             }
         } else {
-            const uint8_t *puv = uv_plane + (size_t)cy * stride;
-            for (int i = 0; i < w; ++i) {
-                int sx = crop_l + i;
-                int cx = (sx >> 1) << 1;
+            const uint8_t *puv = uv_plane + (size_t)cy * stride + ((crop_l >> 1) << 1);
+            int i = 0;
+#ifdef __aarch64__
+            int16x8_t v_16 = vdupq_n_s16(16);
+            int16x8_t v_128 = vdupq_n_s16(128);
+            int16x8_t v_298 = vdupq_n_s16(298);
+            int16x8_t v_516 = vdupq_n_s16(516);
+            int16x8_t v_100 = vdupq_n_s16(100);
+            int16x8_t v_208 = vdupq_n_s16(208);
+            int16x8_t v_409 = vdupq_n_s16(409);
+            uint8x8_t v_a = vdup_n_u8(255);
+            for (; i + 8 <= w; i += 8) {
+                uint8x8_t y8 = vld1_u8(py + i);
+                int16x8_t Y = vmaxq_s16(vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(y8)), v_16), vdupq_n_s16(0));
+
+                uint8x8x2_t uv = vld2_u8(puv + i);
+                uint8x8x2_t uu = vzip_u8(uv.val[0], uv.val[0]);
+                uint8x8x2_t vv = vzip_u8(uv.val[1], uv.val[1]);
+                int16x8_t U = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(uu.val[0])), v_128);
+                int16x8_t V = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vv.val[0])), v_128);
+
+                int16x8_t C = vmulq_s16(v_298, Y);
+                int16x8_t B = vshrq_n_s16(vaddq_s16(C, vmulq_s16(v_516, U)), 8);
+                int16x8_t G = vshrq_n_s16(vsubq_s16(vsubq_s16(C, vmulq_s16(v_100, U)), vmulq_s16(v_208, V)), 8);
+                int16x8_t R = vshrq_n_s16(vaddq_s16(C, vmulq_s16(v_409, V)), 8);
+
+                uint8x8x4_t bgra;
+                bgra.val[0] = vqmovun_s16(B);
+                bgra.val[1] = vqmovun_s16(G);
+                bgra.val[2] = vqmovun_s16(R);
+                bgra.val[3] = v_a;
+                vst4_u8(dst, bgra);
+                dst += 32;
+            }
+#endif
+            for (; i < w; ++i) {
+                int cx = (i >> 1) << 1;
                 int Y = (int)py[i] - 16;
                 int U = (int)puv[cx] - 128;
                 int V = (int)puv[cx + 1] - 128;
@@ -189,14 +266,7 @@ static void yuv420_to_bgra(
 static int64_t get_master_clock_us(PlayerState *ps)
 {
     if (ps->has_audio.load() && ps->audio_clock_started) {
-        std::lock_guard<std::mutex> lk(ps->audio_mtx);
-        if (ps->audio_dev != 0 && ps->audio_rate > 0 && ps->audio_channels > 0) {
-            uint32_t queued = SDL_GetQueuedAudioSize(ps->audio_dev);
-            uint64_t played = (ps->total_queued_bytes > queued) ? (ps->total_queued_bytes - queued) : 0;
-            uint64_t bps = (uint64_t)ps->audio_rate * (uint64_t)ps->audio_channels * 2ULL;
-            int64_t played_us = (int64_t)((played * 1000000ULL) / bps);
-            return ps->audio_base_pts_us + played_us;
-        }
+        return ps->audio_base_pts_us + wasapi_movie_played_us();
     }
     auto now = std::chrono::steady_clock::now();
     int64_t elapsed = std::chrono::duration_cast<std::chrono::microseconds>(now - ps->wall_start).count();
@@ -263,7 +333,7 @@ static void audio_worker(PlayerState *ps)
         }
 
         if (!input_eos) {
-            ssize_t in_idx = AMediaCodec_dequeueInputBuffer(codec, 5000);
+            ssize_t in_idx = AMediaCodec_dequeueInputBuffer(codec, 2000);
             if (in_idx >= 0) {
                 size_t buf_sz = 0;
                 uint8_t *in_buf = AMediaCodec_getInputBuffer(codec, (size_t)in_idx, &buf_sz);
@@ -280,7 +350,7 @@ static void audio_worker(PlayerState *ps)
         }
 
         AMediaCodecBufferInfo info{};
-        ssize_t out_idx = AMediaCodec_dequeueOutputBuffer(codec, &info, 5000);
+        ssize_t out_idx = AMediaCodec_dequeueOutputBuffer(codec, &info, 2000);
         if (out_idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
             AMediaFormat *ofmt = AMediaCodec_getOutputFormat(codec);
             int32_t rate = 48000, ch = 2;
@@ -288,57 +358,42 @@ static void audio_worker(PlayerState *ps)
             AMediaFormat_getInt32(ofmt, AMEDIAFORMAT_KEY_CHANNEL_COUNT, &ch);
             AMediaFormat_delete(ofmt);
 
-            std::lock_guard<std::mutex> lk(ps->audio_mtx);
-            if (ps->audio_dev == 0) {
-                SDL_AudioSpec want{}, have{};
-                want.freq = rate;
-                want.format = AUDIO_S16SYS;
-                want.channels = (Uint8)ch;
-                want.samples = 1024;
-                ps->audio_dev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
-                if (ps->audio_dev != 0) {
-                    ps->audio_rate = have.freq;
-                    ps->audio_channels = have.channels;
-                    SDL_PauseAudioDevice(ps->audio_dev, ps->paused.load() ? 1 : 0);
-                    MP4_LOGI("Audio SDL device %u opened: %d Hz, %d ch", ps->audio_dev, have.freq, have.channels);
-                } else {
-                    MP4_LOGE("SDL_OpenAudioDevice failed: %s", SDL_GetError());
-                }
-            }
+            ps->audio_rate = rate;
+            ps->audio_channels = ch;
+            wasapi_movie_start(rate);
+            MP4_LOGI("Audio routed via wasapi_sdl: %d Hz, %d ch", rate, ch);
         } else if (out_idx >= 0) {
             if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
                 output_eos = true;
             }
-            if (info.size > 0 && ps->audio_dev != 0) {
+            if (info.size > 0 && ps->audio_channels > 0) {
                 size_t out_sz = 0;
                 uint8_t *out_buf = AMediaCodec_getOutputBuffer(codec, (size_t)out_idx, &out_sz);
                 if (out_buf) {
-                    const uint8_t *pcm = out_buf + info.offset;
-                    size_t bytes = (size_t)info.size;
+                    const int16_t *pcm = (const int16_t *)(out_buf + info.offset);
+                    int total_frames = (int)(info.size / (2 * ps->audio_channels));
                     std::vector<int16_t> scaled;
                     if (ps->volume < 100) {
-                        size_t n = bytes / 2;
+                        size_t n = (size_t)total_frames * (size_t)ps->audio_channels;
                         scaled.resize(n);
-                        const int16_t *s16 = (const int16_t *)pcm;
                         int vol = std::max(0, ps->volume);
                         for (size_t i = 0; i < n; ++i) {
-                            scaled[i] = (int16_t)(((int32_t)s16[i] * vol) / 100);
+                            scaled[i] = (int16_t)(((int32_t)pcm[i] * vol) / 100);
                         }
-                        pcm = (const uint8_t *)scaled.data();
+                        pcm = scaled.data();
                     }
 
-                    uint32_t max_q = (uint32_t)((uint64_t)ps->audio_rate * ps->audio_channels * 2ULL / 6ULL); // ~166ms
-                    while (!ps->stop_req.load() && SDL_GetQueuedAudioSize(ps->audio_dev) > max_q) {
-                        usleep(5000);
+                    if (!ps->audio_clock_started) {
+                        ps->audio_base_pts_us = info.presentationTimeUs;
+                        ps->audio_clock_started = true;
                     }
-                    if (!ps->stop_req.load()) {
-                        std::lock_guard<std::mutex> lk(ps->audio_mtx);
-                        if (!ps->audio_clock_started) {
-                            ps->audio_base_pts_us = info.presentationTimeUs;
-                            ps->audio_clock_started = true;
-                        }
-                        SDL_QueueAudio(ps->audio_dev, pcm, (Uint32)bytes);
-                        ps->total_queued_bytes += bytes;
+
+                    int sent = 0;
+                    while (!ps->stop_req.load() && sent < total_frames) {
+                        if (ps->paused.load()) { usleep(10000); continue; }
+                        int wrote = wasapi_movie_write(pcm + sent * ps->audio_channels, total_frames - sent, ps->audio_channels);
+                        sent += wrote;
+                        if (sent < total_frames) usleep(5000);
                     }
                 }
             }
@@ -346,10 +401,10 @@ static void audio_worker(PlayerState *ps)
         }
     }
 
-    // Drain queued audio cleanly if not stopped
-    while (!ps->stop_req.load() && ps->audio_dev != 0 && SDL_GetQueuedAudioSize(ps->audio_dev) > 0) {
+    while (!ps->stop_req.load() && wasapi_movie_queued_frames() > 0) {
         usleep(10000);
     }
+    wasapi_movie_stop();
 
     AMediaCodec_stop(codec);
     AMediaCodec_delete(codec);
@@ -419,7 +474,7 @@ static void video_worker(PlayerState *ps)
         }
 
         if (!input_eos) {
-            ssize_t in_idx = AMediaCodec_dequeueInputBuffer(codec, 5000);
+            ssize_t in_idx = AMediaCodec_dequeueInputBuffer(codec, 2000);
             if (in_idx >= 0) {
                 size_t buf_sz = 0;
                 uint8_t *in_buf = AMediaCodec_getInputBuffer(codec, (size_t)in_idx, &buf_sz);
@@ -436,7 +491,7 @@ static void video_worker(PlayerState *ps)
         }
 
         AMediaCodecBufferInfo info{};
-        ssize_t out_idx = AMediaCodec_dequeueOutputBuffer(codec, &info, 5000);
+        ssize_t out_idx = AMediaCodec_dequeueOutputBuffer(codec, &info, 2000);
         if (out_idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED || !have_fmt) {
             AMediaFormat *ofmt = AMediaCodec_getOutputFormat(codec);
             if (ofmt) {
@@ -469,8 +524,7 @@ static void video_worker(PlayerState *ps)
                 if (out_buf) {
                     int64_t target_us = info.presentationTimeUs + ps->audio_delay_us;
                     int64_t now_us = get_master_clock_us(ps);
-                    // Drop frame only if very far behind (> 120ms)
-                    if (now_us - target_us < 120000) {
+                    if (now_us - target_us < 50000) {
                         yuv420_to_bgra(
                             out_buf + info.offset,
                             (size_t)info.size,
@@ -545,14 +599,10 @@ void android_mp4_close(void)
     if (!ps) return;
 
     ps->stop_req = true;
+    wasapi_movie_stop();
     if (ps->video_thread.joinable()) ps->video_thread.join();
     if (ps->audio_thread.joinable()) ps->audio_thread.join();
 
-    if (ps->audio_dev != 0) {
-        SDL_ClearQueuedAudio(ps->audio_dev);
-        SDL_CloseAudioDevice(ps->audio_dev);
-        ps->audio_dev = 0;
-    }
     if (ps->fd >= 0) {
         close(ps->fd);
         ps->fd = -1;
@@ -576,9 +626,14 @@ void android_mp4_set_paused(int paused)
         g_ps->wall_paused_us += dur;
     }
     std::lock_guard<std::mutex> alk(g_ps->audio_mtx);
-    if (g_ps->audio_dev != 0) {
-        SDL_PauseAudioDevice(g_ps->audio_dev, p ? 1 : 0);
-    }
+}
+
+int android_mp4_has_frame(void)
+{
+    std::lock_guard<std::mutex> lk(g_api_mtx);
+    if (!g_ps) return 0;
+    std::lock_guard<std::mutex> flk(g_ps->frame_mtx);
+    return g_ps->frame_ready ? 1 : 0;
 }
 
 int android_mp4_pop_frame(uint8_t *dst_bgra, uint32_t dst_pitch, int vw, int vh, int letterbox, int swap_rb)
