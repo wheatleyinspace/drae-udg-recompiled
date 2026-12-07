@@ -6,6 +6,13 @@
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
+
+#ifdef USE_HOST64_POSIX
+#include "android_mp4.h"
+#include <android/log.h>
+#define OV_MP4_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "udg-mp4", __VA_ARGS__)
+#endif
 
 static int ov_chkstk(CPU *c)
 {
@@ -256,6 +263,265 @@ static void ov_fast_norm_stick(CPU *c)
     }
 }
 
+#ifdef USE_HOST64_POSIX
+static uint64_t g_ov_image_base = 0x140000000ull;
+#define OV_GVA(rva) (g_ov_image_base + (uint64_t)(rva))
+
+extern void L_00014010DA20(CPU *c); /* CpkRead(path, buf, size) */
+extern void L_00014010DDA0(CPU *c); /* FileExists(path) */
+extern void L_00014010DF10(CPU *c); /* MovieStart(path) */
+extern void L_00014010E010(CPU *c); /* MovieStop() */
+extern void L_00014010E040(CPU *c); /* MovieWaitStop() */
+extern void L_00014010E0F0(CPU *c); /* MovieUpdate() */
+extern void L_00014010E2A0(CPU *c); /* MovieDestroy() */
+extern void L_00014010DEB0(CPU *c); /* MoviePause(char) */
+extern void L_000140128DF0(CPU *c); /* MapTex(void** ptr, uint32_t* size, uint32_t* pitch) */
+extern void L_000140128E90(CPU *c); /* UnmapTex() */
+extern void L_000140113390(CPU *c); /* KeepAwake(char) */
+extern void L_00014011FA00(CPU *c); /* FrameTimer(void*) */
+
+static int g_mp4_custom = 0;
+
+static inline void call_guest_helper(CPU *c, recomp_fn_t fn)
+{
+    c->rsp -= 0x28ull;
+    wr64(c->rsp, 0);
+    fn(c);
+    c->rsp += 0x20ull;
+}
+
+static void build_cpk_mp4_path(const char *in_path, char *out, size_t out_sz)
+{
+    out[0] = '\0';
+    if (!in_path || !*in_path) return;
+
+    char norm[256];
+    snprintf(norm, sizeof(norm), "%s", in_path);
+    for (size_t i = 0; norm[i]; i++) {
+        if (norm[i] == '\\') norm[i] = '/';
+    }
+
+    const char *slash = strrchr(norm, '/');
+    const char *fname = slash ? (slash + 1) : norm;
+
+    char video[128];
+    snprintf(video, sizeof(video), "%s", fname);
+    char *dot = strrchr(video, '.');
+    if (dot) *dot = '\0';
+    if (!video[0]) return;
+
+    char chap[64] = "000";
+    if (slash && slash > norm) {
+        const char *p = slash - 1;
+        while (p > norm && *(p - 1) != '/') p--;
+        size_t len = (size_t)(slash - p);
+        if (len > 0 && len < sizeof(chap)) {
+            memcpy(chap, p, len);
+            chap[len] = '\0';
+        }
+    } else {
+        const char *us = strrchr(video, '_');
+        if (us && us[1] >= '0' && us[1] <= '9') {
+            chap[0] = us[1]; chap[1] = '0'; chap[2] = '0'; chap[3] = '\0';
+        }
+    }
+
+    snprintf(out, out_sz, "data/%s/%s.mp4", chap, video);
+}
+
+static int64_t cpk_get_mp4_size(CPU *c, const char *cpk_path)
+{
+    if (!cpk_path || !*cpk_path) return 0;
+    if (rd64(OV_GVA(0x804278ull)) == 0) return 0; /* CpkBinder not initialized */
+
+    uint64_t saved_rcx = c->rcx, saved_rdx = c->rdx, saved_r8 = c->r8, saved_r9 = c->r9, saved_rax = c->rax;
+    c->rcx = (uint64_t)(uintptr_t)cpk_path;
+    call_guest_helper(c, L_00014010DDA0);
+    int64_t sz = (int64_t)c->rax;
+    c->rcx = saved_rcx; c->rdx = saved_rdx; c->r8 = saved_r8; c->r9 = saved_r9; c->rax = saved_rax;
+    return sz;
+}
+
+static void end_custom_mp4(void)
+{
+    android_mp4_close();
+    g_mp4_custom = 0;
+    wr32(OV_GVA(0x806018ull), 0); /* State = 0 */
+    OV_MP4_LOGI("custom playback finished");
+}
+
+static void clear_movie_texture(CPU *c)
+{
+    void *ptr = NULL;
+    uint32_t size = 0, pitch = 0;
+    uint64_t saved_rcx = c->rcx, saved_rdx = c->rdx, saved_r8 = c->r8, saved_r9 = c->r9, saved_rax = c->rax;
+    c->rcx = (uint64_t)(uintptr_t)&ptr;
+    c->rdx = (uint64_t)(uintptr_t)&size;
+    c->r8  = (uint64_t)(uintptr_t)&pitch;
+    call_guest_helper(c, L_000140128DF0);
+    if (ptr) {
+        if (size) memset(ptr, 0, size);
+        call_guest_helper(c, L_000140128E90);
+    }
+    c->rcx = saved_rcx; c->rdx = saved_rdx; c->r8 = saved_r8; c->r9 = saved_r9; c->rax = saved_rax;
+}
+
+static void ov_fast_movie_file_exists(CPU *c)
+{
+    const char *in_path = (const char *)(uintptr_t)c->rcx;
+    if (in_path && (strstr(in_path, ".usm") || strstr(in_path, "movie"))) {
+        char mp4_path[256];
+        build_cpk_mp4_path(in_path, mp4_path, sizeof(mp4_path));
+        int64_t sz = cpk_get_mp4_size(c, mp4_path);
+        if (sz > 0) {
+            c->rax = (uint64_t)sz;
+            c->rsp += 8;
+            return;
+        }
+    }
+    L_00014010DDA0(c);
+}
+
+static void ov_fast_movie_start(CPU *c)
+{
+    const char *in_path = (const char *)(uintptr_t)c->rcx;
+    if (!in_path || rd8(OV_GVA(0x805EE1ull)) != 0) {
+        L_00014010DF10(c);
+        return;
+    }
+
+    char mp4_path[256];
+    build_cpk_mp4_path(in_path, mp4_path, sizeof(mp4_path));
+    int64_t sz = cpk_get_mp4_size(c, mp4_path);
+    if (sz <= 0) {
+        OV_MP4_LOGI("Start(%s): %s not found in CPK, fallback to CRI", in_path, mp4_path);
+        L_00014010DF10(c);
+        return;
+    }
+
+    if (g_mp4_custom) end_custom_mp4();
+    call_guest_helper(c, L_00014010E040); /* WaitStop */
+    call_guest_helper(c, L_00014010E2A0); /* Destroy */
+    clear_movie_texture(c);
+
+    void *buf = malloc((size_t)sz);
+    if (!buf) {
+        L_00014010DF10(c);
+        return;
+    }
+
+    c->rcx = (uint64_t)(uintptr_t)mp4_path;
+    c->rdx = (uint64_t)(uintptr_t)buf;
+    c->r8  = (uint64_t)sz;
+    call_guest_helper(c, L_00014010DA20); /* CpkRead */
+    int64_t read_bytes = (int64_t)c->rax;
+
+    int is_enj = (strstr(in_path, "/enj/") != NULL || strstr(in_path, "\\enj\\") != NULL);
+    int audio_track = is_enj ? 0 : 1;
+
+    int ok = 0;
+    if (read_bytes > 0) {
+        ok = android_mp4_open_mem(buf, (size_t)read_bytes, audio_track, 100, 0);
+    }
+    free(buf);
+
+    if (!ok) {
+        OV_MP4_LOGI("Start(%s): open_mem failed (%lld), fallback to CRI", in_path, (long long)read_bytes);
+        c->rcx = (uint64_t)(uintptr_t)in_path;
+        L_00014010DF10(c);
+        return;
+    }
+
+    OV_MP4_LOGI("Start(%s) -> CPK %s (%lld bytes, track=%d)", in_path, mp4_path, (long long)read_bytes, audio_track);
+    g_mp4_custom = 1;
+    wr32(OV_GVA(0x806018ull), 1); /* State = 1 */
+    uint16_t flag = rd16(OV_GVA(0x802B76ull));
+    wr16(OV_GVA(0x805FE2ull), flag);
+    c->rax = flag;
+    c->rsp += 8;
+}
+
+static void ov_fast_movie_update(CPU *c)
+{
+    if (!g_mp4_custom) {
+        L_00014010E0F0(c);
+        return;
+    }
+
+    uint32_t st = rd32(OV_GVA(0x806018ull));
+    uint32_t in = rd32(OV_GVA(0x80352Cull));
+    if ((in & 0x2000000u) && (st >> 16) == 0x100u) {
+        end_custom_mp4();
+        c->rsp += 8;
+        return;
+    }
+
+    if (android_mp4_is_finished()) {
+        end_custom_mp4();
+        c->rsp += 8;
+        return;
+    }
+
+    void *dst = NULL;
+    uint32_t size = 0, pitch = 0;
+    c->rcx = (uint64_t)(uintptr_t)&dst;
+    c->rdx = (uint64_t)(uintptr_t)&size;
+    c->r8  = (uint64_t)(uintptr_t)&pitch;
+    call_guest_helper(c, L_000140128DF0); /* MapTex */
+    if (dst && pitch && size) {
+        uint32_t uv = rd32(OV_GVA(0x805FFCull));
+        int vw = (int)((uv & 0xFFFFu) / 16u);
+        int vh = (int)(((uv >> 16) & 0xFFFFu) / 16u);
+        if (vw <= 0 || vh <= 0) { vw = 1280; vh = 720; }
+        android_mp4_pop_frame((uint8_t *)dst, pitch, vw, vh, 1, 0);
+    }
+    if (dst) {
+        call_guest_helper(c, L_000140128E90); /* UnmapTex */
+    }
+
+    c->rcx = 0;
+    call_guest_helper(c, L_000140113390); /* KeepAwake(0) */
+    c->rcx = OV_GVA(0x805FD8ull);
+    call_guest_helper(c, L_00014011FA00); /* FrameTimer(TimerObj) */
+    c->rsp += 8;
+}
+
+static void ov_fast_movie_stop(CPU *c)
+{
+    if (g_mp4_custom) {
+        end_custom_mp4();
+        c->rax = 0;
+        c->rsp += 8;
+        return;
+    }
+    L_00014010E010(c);
+}
+
+static void ov_fast_movie_wait(CPU *c)
+{
+    if (g_mp4_custom) end_custom_mp4();
+    L_00014010E040(c);
+}
+
+static void ov_fast_movie_destroy(CPU *c)
+{
+    if (g_mp4_custom) end_custom_mp4();
+    L_00014010E2A0(c);
+}
+
+static void ov_fast_movie_pause(CPU *c)
+{
+    uint8_t arg = (uint8_t)c->rcx;
+    c->rcx = arg;
+    call_guest_helper(c, L_00014010DEB0);
+    if (g_mp4_custom) {
+        int paused = ((rd32(OV_GVA(0x806018ull)) >> 8) & 0xFFu) == 1u;
+        android_mp4_set_paused(paused);
+    }
+    c->rsp += 8;
+}
+#endif
+
 void overrides64_register_fast(recomp_fn_t *fast_tbl, uint64_t image_base, uint32_t tbl_size)
 {
     static const struct {
@@ -280,7 +546,19 @@ void overrides64_register_fast(recomp_fn_t *fast_tbl, uint64_t image_base, uint3
         { 0x1401CBF5Cull, ov_fast_cri_err },
         { 0x1401156F0ull, ov_fast_is_xinput_device },
         { 0x140115AF0ull, ov_fast_norm_stick },
+#ifdef USE_HOST64_POSIX
+        { 0x14010DDA0ull, ov_fast_movie_file_exists },
+        { 0x14010DF10ull, ov_fast_movie_start },
+        { 0x14010E0F0ull, ov_fast_movie_update },
+        { 0x14010E010ull, ov_fast_movie_stop },
+        { 0x14010E040ull, ov_fast_movie_wait },
+        { 0x14010E2A0ull, ov_fast_movie_destroy },
+        { 0x14010DEB0ull, ov_fast_movie_pause },
+#endif
     };
+#ifdef USE_HOST64_POSIX
+    g_ov_image_base = image_base;
+#endif
     for (size_t i = 0; i < sizeof(entries) / sizeof(entries[0]); i++) {
         uint64_t off = entries[i].va - image_base;
         if (off < tbl_size)

@@ -8,20 +8,6 @@ set(CMAKE_C_STANDARD 17)
 # -DPCRECOMP_SRC=... -DGAME_SRC=... on the cmake command line.
 # ---------------------------------------------------------------------------
 set(PCRECOMP_SRC "$ENV{PCRECOMP_SRC}" CACHE PATH "pcrecomp root")
-if(NOT PCRECOMP_SRC)
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/pcrecomp/runtime/recomp64_cpu")
-        set(PCRECOMP_SRC "${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/pcrecomp")
-    else()
-        include(FetchContent)
-        FetchContent_Declare(pcrecomp
-            GIT_REPOSITORY https://github.com/sp00nznet/pcrecomp.git
-            GIT_TAG        main
-            GIT_SHALLOW    TRUE
-        )
-        FetchContent_MakeAvailable(pcrecomp)
-        set(PCRECOMP_SRC "${pcrecomp_SOURCE_DIR}")
-    endif()
-endif()
 set(GAME_SRC     "$ENV{GAME_SRC}"     CACHE PATH "out_game/src directory")
 set(SDL2_DIR     "${CMAKE_CURRENT_SOURCE_DIR}/SDL" CACHE PATH "SDL2 source staged here by build_android.sh")
 
@@ -29,19 +15,7 @@ set(SDL2_DIR     "${CMAKE_CURRENT_SOURCE_DIR}/SDL" CACHE PATH "SDL2 source stage
 # SDL2: build it from source (staged into android/app/jni/SDL by the build script)
 # ---------------------------------------------------------------------------
 add_subdirectory(${SDL2_DIR} ${CMAKE_CURRENT_BINARY_DIR}/SDL-build)
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/adrenotools/CMakeLists.txt")
-    set(ADRENOTOOLS_INC "${CMAKE_CURRENT_SOURCE_DIR}/adrenotools/include")
-    add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/adrenotools ${CMAKE_CURRENT_BINARY_DIR}/adrenotools-build)
-else()
-    include(FetchContent)
-    FetchContent_Declare(adrenotools
-        GIT_REPOSITORY https://github.com/bylaws/libadrenotools.git
-        GIT_TAG        master
-        GIT_SHALLOW    TRUE
-    )
-    FetchContent_MakeAvailable(adrenotools)
-    set(ADRENOTOOLS_INC "${adrenotools_SOURCE_DIR}/include")
-endif()
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/adrenotools ${CMAKE_CURRENT_BINARY_DIR}/adrenotools-build)
 
 # ---------------------------------------------------------------------------
 # Generated recomp sources: the big recomp_funcs_*.c files
@@ -94,7 +68,7 @@ target_include_directories(main PRIVATE
     ${PCRECOMP_SRC}/build/gen                     # recomp_dispatch.h, recomp_funcs.h
     ${PCRECOMP_SRC}/runtime/recomp64_cpu          # cpu64.h, eh64.h
     ${SDL2_DIR}/include                           # SDL.h
-    ${ADRENOTOOLS_INC}
+    ${CMAKE_CURRENT_SOURCE_DIR}/adrenotools/include
 )
 
 # ---------------------------------------------------------------------------
@@ -145,15 +119,24 @@ target_include_directories(dxvk_bridge PRIVATE
 )
 target_compile_options(dxvk_bridge PRIVATE -std=c++17 -O2 -DDXVK_NATIVE=1)
 
+add_library(android_mp4 STATIC ${GAME_SRC}/android_mp4.cpp)
+target_include_directories(android_mp4 PRIVATE
+    ${SDL2_DIR}/include
+    ${GAME_SRC}
+)
+target_compile_options(android_mp4 PRIVATE -std=c++17 -O2)
+
 # ---------------------------------------------------------------------------
 # Link
 # ---------------------------------------------------------------------------
 target_link_libraries(main PRIVATE
     dxvk_bridge
+    android_mp4
     dxvk_d3d11
     dxvk_dxgi
     adrenotools
     SDL2            # SDL2 built from source above
+    mediandk        # Android NDK: AMediaExtractor, AMediaCodec
     android         # Android NDK: ANativeActivity, AAsset*, etc.
     log             # __android_log_print
     # No kernel32/user32/winmm — those are HLE-implemented
