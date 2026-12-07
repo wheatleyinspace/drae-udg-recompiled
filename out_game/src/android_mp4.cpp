@@ -178,8 +178,11 @@ static void yuv420_to_bgra(
                 uint8x8_t y8 = vld1_u8(py + i);
                 int16x8_t Y = vmaxq_s16(vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(y8)), v_16), vdupq_n_s16(0));
 
-                uint8x8_t u4 = vld1_u8(pu + (i >> 1));
-                uint8x8_t v4 = vld1_u8(pv + (i >> 1));
+                uint32_t u32, v32;
+                memcpy(&u32, pu + (i >> 1), 4);
+                memcpy(&v32, pv + (i >> 1), 4);
+                uint8x8_t u4 = vreinterpret_u8_u32(vdup_n_u32(u32));
+                uint8x8_t v4 = vreinterpret_u8_u32(vdup_n_u32(v32));
                 uint8x8x2_t uu = vzip_u8(u4, u4);
                 uint8x8x2_t vv = vzip_u8(v4, v4);
                 int16x8_t U = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(uu.val[0])), v_128);
@@ -227,7 +230,8 @@ static void yuv420_to_bgra(
                 uint8x8_t y8 = vld1_u8(py + i);
                 int16x8_t Y = vmaxq_s16(vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(y8)), v_16), vdupq_n_s16(0));
 
-                uint8x8x2_t uv = vld2_u8(puv + i);
+                uint8x8_t uv8 = vld1_u8(puv + i);
+                uint8x8x2_t uv = vuzp_u8(uv8, uv8);
                 uint8x8x2_t uu = vzip_u8(uv.val[0], uv.val[0]);
                 uint8x8x2_t vv = vzip_u8(uv.val[1], uv.val[1]);
                 int16x8_t U = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(uu.val[0])), v_128);
