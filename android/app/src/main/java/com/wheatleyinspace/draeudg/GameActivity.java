@@ -1,7 +1,16 @@
 package com.wheatleyinspace.draeudg;
 
+import android.Manifest;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.Settings;
 import android.system.Os;
 import android.view.View;
 import android.view.ViewGroup;
@@ -14,6 +23,82 @@ public class GameActivity extends SDLActivity {
     public static native void nativeSetCamBoost(float boost);
 
     private int lastLayoutW = 0, lastLayoutH = 0;
+    private boolean waitingForStoragePerm = false;
+
+    private boolean hasStoragePermission() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            return Environment.isExternalStorageManager();
+        }
+        if (Build.VERSION.SDK_INT >= 23) {
+            return checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+        }
+        return true;
+    }
+
+    private void promptStoragePermission() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            new AlertDialog.Builder(this)
+                .setTitle("Доступ к файлам игры")
+                .setMessage("Чтобы игра могла загрузить файлы из /sdcard/draeudg/, разрешите «Доступ ко всем файлам» (All files access).")
+                .setCancelable(false)
+                .setPositiveButton("Открыть настройки", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        waitingForStoragePerm = true;
+                        try {
+                            Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                            i.setData(Uri.parse("package:" + getPackageName()));
+                            startActivity(i);
+                        } catch (Exception e) {
+                            startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                        }
+                    }
+                })
+                .setNegativeButton("Пропустить", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (mSurface != null) mSurface.setVisibility(View.VISIBLE);
+                    }
+                })
+                .show();
+        } else if (Build.VERSION.SDK_INT >= 23) {
+            waitingForStoragePerm = true;
+            requestPermissions(new String[] {
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            }, 1001);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 1001 && waitingForStoragePerm) {
+            waitingForStoragePerm = false;
+            if (hasStoragePermission()) {
+                restartApp();
+            } else if (mSurface != null) {
+                mSurface.setVisibility(View.VISIBLE);
+            }
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (waitingForStoragePerm && Build.VERSION.SDK_INT >= 30 && hasStoragePermission()) {
+            waitingForStoragePerm = false;
+            restartApp();
+        }
+    }
+
+    private void restartApp() {
+        Intent i = getIntent();
+        finish();
+        startActivity(i);
+        Runtime.getRuntime().exit(0);
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -25,6 +110,9 @@ public class GameActivity extends SDLActivity {
             mLayout.setBackgroundColor(Color.BLACK);
 
             if (mSurface != null) {
+                if (!hasStoragePermission()) {
+                    mSurface.setVisibility(View.GONE);
+                }
                 mLayout.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
                     @Override
                     public void onLayoutChange(View v, int left, int top, int right, int bottom,
@@ -48,6 +136,10 @@ public class GameActivity extends SDLActivity {
             mLayout.addView(overlay, new RelativeLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+
+        if (!hasStoragePermission()) {
+            promptStoragePermission();
         }
     }
 }
