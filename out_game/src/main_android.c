@@ -179,10 +179,10 @@ int SDL_main(int argc, char *argv[])
         char msg[768];
         snprintf(msg, sizeof(msg),
             "Cannot load: %s\n\n"
-            "Put game.exe in:\n"
-            "- Android/data/com.wheatleyinspace.draeudg/files/\n"
-            "- /sdcard/Download/\n"
-            "- or inside APK assets/",
+            "Put game.exe and en/a1..a5.cpk in:\n"
+            "- /sdcard/draeudg/ (enable All files access)\n"
+            "- /sdcard/Android/data/com.wheatleyinspace.draeudg/files/\n"
+            "- /sdcard/Download/",
             exe_path);
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
             "Boot failed", msg, NULL);

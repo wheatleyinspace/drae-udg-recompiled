@@ -12,8 +12,10 @@
         android:minSdkVersion="24"
         android:targetSdkVersion="34" />
 
-    <!-- External storage to read game.exe from /sdcard/pcrecomp/ -->
+    <!-- External storage to read game.exe from /sdcard/draeudg/ -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage"
