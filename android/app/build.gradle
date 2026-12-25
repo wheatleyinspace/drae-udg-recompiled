@@ -61,8 +61,13 @@ android {
             }
         }
         release {
+            debuggable false
+            jniDebuggable false
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            if (file("key.jks").exists()) {
+                signingConfig signingConfigs.custom
+            }
         }
     }
 
