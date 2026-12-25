@@ -133,8 +133,14 @@ public class DualShockOverlayView extends View implements SensorEventListener {
     private int dpPointerId = -1, dpMask = 0;
     private int camPointerId = -1;
     private float camAnchorX, camAnchorY, camCurX, camCurY;
+    private float camLastX, camLastY, camDownX, camDownY;
+    private boolean camFromBtn = false, camDragActive = false;
+    private boolean pcMouseCam = true;
+    private float aimSensMult = 0.70f;
     private float camUnit = 10.0f;
     private float camSens = 1.2f;
+    private float cachedDensity = 1.0f;
+    private int cachedRotation = Surface.ROTATION_90;
 
     private final SparseIntArray ptrMasks = new SparseIntArray();
     private int curMask = 0, curLx = 0, curLy = 0;
@@ -150,6 +156,7 @@ public class DualShockOverlayView extends View implements SensorEventListener {
     // Gyroscope
     private int gyroMode = GYRO_AIM;
     private float gyroSens = 1.0f;
+    private long lastGyroTs = 0L;
     private final SensorManager sensorManager;
     private final Sensor gyroSensor;
 
@@ -158,10 +165,11 @@ public class DualShockOverlayView extends View implements SensorEventListener {
     private HudItem selectedItem = null;
     private int dragPointerId = -1;
     private float dragOffX, dragOffY;
-    private LinearLayout editorBar = null;
+    private LinearLayout editorBar = null, tabItemPane = null, tabCamPane = null;
+    private int editorTab = 0; // 0 = button, 1 = camera & gyro
     private TextView txtSelName, txtSizeVal, txtSensVal, txtGyroVal;
     private SeekBar seekSize, seekSens, seekGyro;
-    private Button btnHideItem, btnGyroMode;
+    private Button btnHideItem, btnGyroMode, btnCamMode, btnAimMult, btnTabItem, btnTabCam;
 
     // Drawing tools
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -236,9 +244,18 @@ public class DualShockOverlayView extends View implements SensorEventListener {
                 true, false, true, 0.93f, 0.065f, 0, 8.5f, 5.4f, true));
     }
 
+    private void refreshDisplayMetricsAndRotation() {
+        cachedDensity = Math.max(1.0f, getResources().getDisplayMetrics().density);
+        WindowManager wm = (WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE);
+        if (wm != null && wm.getDefaultDisplay() != null) {
+            cachedRotation = wm.getDefaultDisplay().getRotation();
+        }
+    }
+
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        refreshDisplayMetricsAndRotation();
         updateGyroListener();
     }
 
@@ -251,6 +268,7 @@ public class DualShockOverlayView extends View implements SensorEventListener {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
+        refreshDisplayMetricsAndRotation();
         layoutAll();
     }
 
@@ -272,12 +290,16 @@ public class DualShockOverlayView extends View implements SensorEventListener {
         SharedPreferences sp = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         if (sp.getInt("cfg_ver", 1) < CFG_VERSION) {
             camSens = 1.2f;
+            pcMouseCam = true;
+            aimSensMult = 0.70f;
             gyroMode = GYRO_AIM;
             gyroSens = 1.0f;
             for (HudItem it : items) it.reset();
             saveConfig();
         } else {
             camSens = Math.max(0.25f, Math.min(5.0f, sp.getFloat("cam_sens", 1.2f)));
+            pcMouseCam = sp.getBoolean("pc_mouse_cam", true);
+            aimSensMult = Math.max(0.30f, Math.min(1.50f, sp.getFloat("aim_sens_mult", 0.70f)));
             gyroMode = Math.max(0, Math.min(2, sp.getInt("gyro_mode", GYRO_AIM)));
             gyroSens = Math.max(0.25f, Math.min(3.0f, sp.getFloat("gyro_sens", 1.0f)));
             for (HudItem it : items) {
@@ -287,6 +309,7 @@ public class DualShockOverlayView extends View implements SensorEventListener {
                 it.enabled = !it.canHide || sp.getBoolean("item_" + it.id + "_e", it.defEnabled);
             }
         }
+        GameActivity.nativeSetMouseCamEnabled(pcMouseCam);
         GameActivity.nativeSetCamBoost(Math.max(0.8f, camSens * 2.2f));
     }
 
@@ -294,6 +317,8 @@ public class DualShockOverlayView extends View implements SensorEventListener {
         SharedPreferences.Editor ed = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit();
         ed.putInt("cfg_ver", CFG_VERSION);
         ed.putFloat("cam_sens", camSens);
+        ed.putBoolean("pc_mouse_cam", pcMouseCam);
+        ed.putFloat("aim_sens_mult", aimSensMult);
         ed.putInt("gyro_mode", gyroMode);
         ed.putFloat("gyro_sens", gyroSens);
         for (HudItem it : items) {
@@ -310,6 +335,7 @@ public class DualShockOverlayView extends View implements SensorEventListener {
     private void updateGyroListener() {
         if (sensorManager == null || gyroSensor == null) return;
         sensorManager.unregisterListener(this);
+        lastGyroTs = 0L;
         if (gyroMode != GYRO_OFF) {
             sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_GAME);
         } else {
@@ -325,6 +351,7 @@ public class DualShockOverlayView extends View implements SensorEventListener {
     public void onSensorChanged(SensorEvent event) {
         if (editMode || gyroMode == GYRO_OFF) return;
         if (gyroMode == GYRO_AIM && (curMask & VIRT_L2) == 0) {
+            lastGyroTs = event.timestamp;
             if (gyroRx != 0 || gyroRy != 0) {
                 gyroRx = 0;
                 gyroRy = 0;
@@ -333,14 +360,22 @@ public class DualShockOverlayView extends View implements SensorEventListener {
             return;
         }
 
-        int rot = Surface.ROTATION_90;
-        WindowManager wm = (WindowManager) getContext().getSystemService(Context.WINDOW_SERVICE);
-        if (wm != null && wm.getDefaultDisplay() != null) {
-            rot = wm.getDefaultDisplay().getRotation();
-        }
+        int rot = cachedRotation;
         float vx = event.values[0], vy = event.values[1];
         float yaw = (rot == Surface.ROTATION_270) ? vx : -vx;
         float pitch = (rot == Surface.ROTATION_270) ? -vy : vy;
+
+        if (pcMouseCam) {
+            long ts = event.timestamp;
+            float dt = (lastGyroTs > 0L) ? ((ts - lastGyroTs) * 1e-9f) : 0.0f;
+            lastGyroTs = ts;
+            if (dt <= 0.0f || dt > 0.1f) return;
+            float mag = (float) Math.hypot(yaw, pitch);
+            if (mag < GYRO_HAND_NOISE_RAD) return;
+            float scale = 220.0f * gyroSens * ((curMask & VIRT_L2) != 0 ? aimSensMult : 1.0f);
+            GameActivity.nativeAddMouseDelta(yaw * dt * scale, pitch * dt * scale);
+            return;
+        }
 
         float mag = (float) Math.hypot(yaw, pitch);
         if (mag < GYRO_HAND_NOISE_RAD) {
@@ -355,7 +390,7 @@ public class DualShockOverlayView extends View implements SensorEventListener {
         float norm = Math.min(1.0f, (mag - GYRO_HAND_NOISE_RAD) / Math.max(0.2f, 2.0f / gyroSens));
         float outMag = DEADZONE_RIGHT_STICK + (32767.0f - DEADZONE_RIGHT_STICK) * norm;
         int nrx = clampStick(Math.round((yaw / mag) * outMag));
-        int nry = clampStick(Math.round((pitch / mag) * outMag));
+        int nry = clampStick(Math.round((-pitch / mag) * outMag));
         if (nrx != gyroRx || nry != gyroRy) {
             gyroRx = nrx;
             gyroRy = nry;
@@ -380,9 +415,38 @@ public class DualShockOverlayView extends View implements SensorEventListener {
     private void exitEditMode(boolean save) {
         editMode = false;
         dragPointerId = -1;
-        if (save) saveConfig();
+        if (save) {
+            saveConfig();
+        } else {
+            loadConfig();
+            layoutAll();
+            updateGyroListener();
+        }
         hideEditorBar();
         invalidate();
+    }
+
+    private void switchEditorTab(int tab) {
+        editorTab = tab;
+        if (tabItemPane != null && tabCamPane != null) {
+            tabItemPane.setVisibility(tab == 0 ? View.VISIBLE : View.GONE);
+            tabCamPane.setVisibility(tab == 1 ? View.VISIBLE : View.GONE);
+        }
+        if (btnTabItem != null && btnTabCam != null) {
+            stylePillBtn(btnTabItem, tab == 0 ? Color.argb(230, 58, 130, 246) : Color.argb(180, 44, 48, 60),
+                    tab == 0 ? Color.WHITE : Color.LTGRAY);
+            stylePillBtn(btnTabCam, tab == 1 ? Color.argb(230, 58, 130, 246) : Color.argb(180, 44, 48, 60),
+                    tab == 1 ? Color.WHITE : Color.LTGRAY);
+        }
+    }
+
+    private void stylePillBtn(Button b, int bgColor, int textColor) {
+        float d = getContext().getResources().getDisplayMetrics().density;
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(bgColor);
+        gd.setCornerRadius(14 * d);
+        b.setBackground(gd);
+        b.setTextColor(textColor);
     }
 
     private void showEditorBar() {
@@ -390,37 +454,85 @@ public class DualShockOverlayView extends View implements SensorEventListener {
         ViewGroup parent = (ViewGroup) getParent();
         if (parent == null) return;
 
-        Context ctx = getContext();
+        final Context ctx = getContext();
         float d = ctx.getResources().getDisplayMetrics().density;
 
         editorBar = new LinearLayout(ctx);
         editorBar.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (8 * d);
-        editorBar.setPadding(pad, (int) (6 * d), pad, (int) (6 * d));
+        int pad = (int) (12 * d);
+        editorBar.setPadding(pad, (int) (10 * d), pad, (int) (10 * d));
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.argb(225, 22, 24, 30));
-        bg.setCornerRadius(12 * d);
-        bg.setStroke((int) (1.5f * d), Color.argb(180, 120, 255, 170));
+        bg.setColor(Color.argb(236, 18, 20, 26));
+        bg.setCornerRadius(16 * d);
+        bg.setStroke((int) (1.2f * d), Color.argb(120, 140, 180, 255));
         editorBar.setBackground(bg);
 
-        // Row 1: Selected item + Size + Hide
-        LinearLayout row1 = new LinearLayout(ctx);
-        row1.setOrientation(LinearLayout.HORIZONTAL);
-        row1.setGravity(Gravity.CENTER_VERTICAL);
+        // Top row: Tabs + Actions (Elements, Reset, Cancel, Save)
+        LinearLayout topRow = new LinearLayout(ctx);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        btnTabItem = makeSmallBtn(ctx, "Кнопка", Color.WHITE, new OnClickListener() {
+            @Override public void onClick(View v) { switchEditorTab(0); }
+        });
+        ((LinearLayout.LayoutParams) btnTabItem.getLayoutParams()).leftMargin = 0;
+        topRow.addView(btnTabItem);
+
+        btnTabCam = makeSmallBtn(ctx, "Камера и Гиро", Color.LTGRAY, new OnClickListener() {
+            @Override public void onClick(View v) { switchEditorTab(1); }
+        });
+        topRow.addView(btnTabCam);
+
+        View spacer = new View(ctx);
+        topRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1.0f));
+
+        topRow.addView(makeSmallBtn(ctx, "Элементы", Color.rgb(130, 205, 255), new OnClickListener() {
+            @Override public void onClick(View v) { showToggleButtonsDialog(); }
+        }));
+        topRow.addView(makeSmallBtn(ctx, "Сброс", Color.rgb(255, 195, 110), new OnClickListener() {
+            @Override public void onClick(View v) { confirmReset(); }
+        }));
+        topRow.addView(makeSmallBtn(ctx, "Отмена", Color.rgb(255, 130, 130), new OnClickListener() {
+            @Override public void onClick(View v) { exitEditMode(false); }
+        }));
+        Button btnSave = makeSmallBtn(ctx, "Сохранить", Color.WHITE, new OnClickListener() {
+            @Override public void onClick(View v) { exitEditMode(true); }
+        });
+        stylePillBtn(btnSave, Color.argb(230, 46, 168, 92), Color.WHITE);
+        topRow.addView(btnSave);
+        editorBar.addView(topRow);
+
+        // Tab 0: Selected Button
+        tabItemPane = new LinearLayout(ctx);
+        tabItemPane.setOrientation(LinearLayout.VERTICAL);
+        tabItemPane.setPadding(0, (int) (8 * d), 0, 0);
+
+        LinearLayout itemInfoRow = new LinearLayout(ctx);
+        itemInfoRow.setOrientation(LinearLayout.HORIZONTAL);
+        itemInfoRow.setGravity(Gravity.CENTER_VERTICAL);
 
         txtSelName = new TextView(ctx);
-        txtSelName.setTextColor(Color.YELLOW);
-        txtSelName.setTextSize(12);
-        txtSelName.setPadding(0, 0, (int) (8 * d), 0);
-        row1.addView(txtSelName);
+        txtSelName.setTextColor(Color.rgb(255, 225, 115));
+        txtSelName.setTextSize(13);
+        itemInfoRow.addView(txtSelName, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
 
         txtSizeVal = new TextView(ctx);
         txtSizeVal.setTextColor(Color.WHITE);
-        txtSizeVal.setTextSize(12);
-        row1.addView(txtSizeVal);
+        txtSizeVal.setTextSize(13);
+        txtSizeVal.setPadding(0, 0, (int) (10 * d), 0);
+        itemInfoRow.addView(txtSizeVal);
+
+        btnHideItem = makeSmallBtn(ctx, "Скрыть", Color.rgb(255, 115, 105), new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (selectedItem != null && selectedItem.canHide) confirmHideItem(selectedItem);
+            }
+        });
+        itemInfoRow.addView(btnHideItem);
+        tabItemPane.addView(itemInfoRow);
 
         seekSize = new SeekBar(ctx);
         seekSize.setMax(150);
+        seekSize.setPadding((int) (6 * d), (int) (6 * d), (int) (6 * d), (int) (2 * d));
         seekSize.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
                 if (fromUser && selectedItem != null) {
@@ -433,34 +545,62 @@ public class DualShockOverlayView extends View implements SensorEventListener {
             @Override public void onStartTrackingTouch(SeekBar sb) {}
             @Override public void onStopTrackingTouch(SeekBar sb) {}
         });
-        row1.addView(seekSize, new LinearLayout.LayoutParams((int) (120 * d), ViewGroup.LayoutParams.WRAP_CONTENT));
+        tabItemPane.addView(seekSize, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        editorBar.addView(tabItemPane);
 
-        btnHideItem = makeSmallBtn(ctx, "Убрать", Color.rgb(255, 100, 90), new OnClickListener() {
+        // Tab 1: Camera & Gyro
+        tabCamPane = new LinearLayout(ctx);
+        tabCamPane.setOrientation(LinearLayout.VERTICAL);
+        tabCamPane.setPadding(0, (int) (8 * d), 0, 0);
+
+        LinearLayout modeRow = new LinearLayout(ctx);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        btnCamMode = makeSmallBtn(ctx, "Кам: ПК-Мышь", Color.rgb(255, 210, 120), new OnClickListener() {
             @Override public void onClick(View v) {
-                if (selectedItem != null && selectedItem.canHide) {
-                    selectedItem.enabled = false;
-                    selectedItem = null;
-                    for (HudItem it : items) {
-                        if (it.enabled) { selectedItem = it; break; }
-                    }
-                    updateEditorLabels();
-                    invalidate();
-                }
+                pcMouseCam = !pcMouseCam;
+                touchRx = 0; touchRy = 0;
+                gyroRx = 0; gyroRy = 0;
+                GameActivity.nativeSetMouseCamEnabled(pcMouseCam);
+                pushState();
+                updateEditorLabels();
             }
         });
-        row1.addView(btnHideItem);
-        editorBar.addView(row1);
+        ((LinearLayout.LayoutParams) btnCamMode.getLayoutParams()).leftMargin = 0;
+        modeRow.addView(btnCamMode);
 
-        // Row 2: Sensitivity + Add/Remove + Reset + Done
-        LinearLayout row2 = new LinearLayout(ctx);
-        row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.setGravity(Gravity.CENTER_VERTICAL);
-        row2.setPadding(0, (int) (4 * d), 0, 0);
+        btnAimMult = makeSmallBtn(ctx, "Прицел: 70%", Color.rgb(120, 220, 255), new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (aimSensMult < 0.60f) aimSensMult = 0.70f;
+                else if (aimSensMult < 0.85f) aimSensMult = 1.00f;
+                else aimSensMult = 0.50f;
+                updateEditorLabels();
+            }
+        });
+        modeRow.addView(btnAimMult);
+
+        btnGyroMode = makeSmallBtn(ctx, "Гиро: Прицел", Color.rgb(150, 255, 220), new OnClickListener() {
+            @Override public void onClick(View v) {
+                gyroMode = (gyroMode + 1) % 3;
+                updateGyroListener();
+                updateEditorLabels();
+            }
+        });
+        modeRow.addView(btnGyroMode);
+        tabCamPane.addView(modeRow);
+
+        // Camera sensitivity slider (full width)
+        LinearLayout sensRow = new LinearLayout(ctx);
+        sensRow.setOrientation(LinearLayout.HORIZONTAL);
+        sensRow.setGravity(Gravity.CENTER_VERTICAL);
+        sensRow.setPadding(0, (int) (6 * d), 0, 0);
 
         txtSensVal = new TextView(ctx);
         txtSensVal.setTextColor(Color.rgb(90, 220, 255));
         txtSensVal.setTextSize(12);
-        row2.addView(txtSensVal);
+        sensRow.addView(txtSensVal, new LinearLayout.LayoutParams((int) (115 * d), ViewGroup.LayoutParams.WRAP_CONTENT));
 
         seekSens = new SeekBar(ctx);
         seekSens.setMax(475);
@@ -475,50 +615,19 @@ public class DualShockOverlayView extends View implements SensorEventListener {
             @Override public void onStartTrackingTouch(SeekBar sb) {}
             @Override public void onStopTrackingTouch(SeekBar sb) {}
         });
-        row2.addView(seekSens, new LinearLayout.LayoutParams((int) (120 * d), ViewGroup.LayoutParams.WRAP_CONTENT));
+        sensRow.addView(seekSens, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+        tabCamPane.addView(sensRow);
 
-        row2.addView(makeSmallBtn(ctx, "+ Кнопки", Color.rgb(120, 200, 255), new OnClickListener() {
-            @Override public void onClick(View v) { showToggleButtonsDialog(); }
-        }));
-        row2.addView(makeSmallBtn(ctx, "Сброс", Color.LTGRAY, new OnClickListener() {
-            @Override public void onClick(View v) {
-                camSens = 1.2f;
-                gyroMode = GYRO_AIM;
-                gyroSens = 1.0f;
-                GameActivity.nativeSetCamBoost(Math.max(0.8f, camSens * 2.2f));
-                for (HudItem it : items) it.reset();
-                layoutAll();
-                updateGyroListener();
-                updateEditorLabels();
-                invalidate();
-            }
-        }));
-        row2.addView(makeSmallBtn(ctx, "Готово", Color.rgb(100, 235, 130), new OnClickListener() {
-            @Override public void onClick(View v) { exitEditMode(true); }
-        }));
-        editorBar.addView(row2);
-
-        // Row 3: Gyroscope
-        LinearLayout row3 = new LinearLayout(ctx);
-        row3.setOrientation(LinearLayout.HORIZONTAL);
-        row3.setGravity(Gravity.CENTER_VERTICAL);
-        row3.setPadding(0, (int) (4 * d), 0, 0);
-
-        btnGyroMode = makeSmallBtn(ctx, "Гиро: Прицел", Color.rgb(150, 255, 220), new OnClickListener() {
-            @Override public void onClick(View v) {
-                gyroMode = (gyroMode + 1) % 3;
-                updateGyroListener();
-                updateEditorLabels();
-            }
-        });
-        ((LinearLayout.LayoutParams) btnGyroMode.getLayoutParams()).leftMargin = 0;
-        row3.addView(btnGyroMode);
+        // Gyro sensitivity slider (full width)
+        LinearLayout gyroRow = new LinearLayout(ctx);
+        gyroRow.setOrientation(LinearLayout.HORIZONTAL);
+        gyroRow.setGravity(Gravity.CENTER_VERTICAL);
+        gyroRow.setPadding(0, (int) (4 * d), 0, 0);
 
         txtGyroVal = new TextView(ctx);
         txtGyroVal.setTextColor(Color.rgb(150, 255, 220));
         txtGyroVal.setTextSize(12);
-        txtGyroVal.setPadding((int) (8 * d), 0, 0, 0);
-        row3.addView(txtGyroVal);
+        gyroRow.addView(txtGyroVal, new LinearLayout.LayoutParams((int) (115 * d), ViewGroup.LayoutParams.WRAP_CONTENT));
 
         seekGyro = new SeekBar(ctx);
         seekGyro.setMax(275);
@@ -532,34 +641,80 @@ public class DualShockOverlayView extends View implements SensorEventListener {
             @Override public void onStartTrackingTouch(SeekBar sb) {}
             @Override public void onStopTrackingTouch(SeekBar sb) {}
         });
-        row3.addView(seekGyro, new LinearLayout.LayoutParams((int) (120 * d), ViewGroup.LayoutParams.WRAP_CONTENT));
-        editorBar.addView(row3);
+        gyroRow.addView(seekGyro, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+        tabCamPane.addView(gyroRow);
 
+        editorBar.addView(tabCamPane);
+
+        int barW = Math.min((int) (460 * d), Math.max(getWidth() - (int) (24 * d), (int) (280 * d)));
         RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                barW, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM, RelativeLayout.TRUE);
         lp.addRule(RelativeLayout.CENTER_HORIZONTAL, RelativeLayout.TRUE);
         lp.bottomMargin = (int) (10 * d);
         parent.addView(editorBar, lp);
+        switchEditorTab(0);
         updateEditorLabels();
+    }
+
+    private void confirmHideItem(final HudItem item) {
+        new AlertDialog.Builder(getContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Скрыть кнопку?")
+            .setMessage("Убрать «" + item.title + "» с экрана? Её всегда можно вернуть через кнопку «Элементы».")
+            .setPositiveButton("Скрыть", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface dlg, int w) {
+                    item.enabled = false;
+                    selectedItem = null;
+                    for (HudItem it : items) {
+                        if (it.enabled) { selectedItem = it; break; }
+                    }
+                    updateEditorLabels();
+                    invalidate();
+                }
+            })
+            .setNegativeButton("Отмена", null)
+            .show();
+    }
+
+    private void confirmReset() {
+        new AlertDialog.Builder(getContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Сбросить настройки?")
+            .setMessage("Вернуть расположение, размер кнопок и чувствительность камеры по умолчанию?")
+            .setPositiveButton("Сбросить", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface dlg, int w) {
+                    camSens = 1.2f;
+                    pcMouseCam = true;
+                    aimSensMult = 0.70f;
+                    gyroMode = GYRO_AIM;
+                    gyroSens = 1.0f;
+                    GameActivity.nativeSetMouseCamEnabled(true);
+                    GameActivity.nativeSetCamBoost(Math.max(0.8f, camSens * 2.2f));
+                    for (HudItem it : items) it.reset();
+                    layoutAll();
+                    updateGyroListener();
+                    updateEditorLabels();
+                    invalidate();
+                }
+            })
+            .setNegativeButton("Отмена", null)
+            .show();
     }
 
     private Button makeSmallBtn(Context ctx, String text, int textColor, OnClickListener l) {
         float d = ctx.getResources().getDisplayMetrics().density;
         Button b = new Button(ctx);
         b.setText(text);
-        b.setTextColor(textColor);
-        b.setTextSize(11);
+        b.setTextSize(12);
         b.setAllCaps(false);
-        b.setPadding((int) (8 * d), (int) (2 * d), (int) (8 * d), (int) (2 * d));
+        b.setPadding((int) (10 * d), (int) (4 * d), (int) (10 * d), (int) (4 * d));
         b.setMinHeight(0);
         b.setMinimumHeight(0);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
-        b.setBackgroundColor(Color.argb(180, 42, 46, 58));
+        stylePillBtn(b, Color.argb(190, 44, 48, 60), textColor);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.leftMargin = (int) (5 * d);
+        lp.leftMargin = (int) (6 * d);
         b.setLayoutParams(lp);
         b.setOnClickListener(l);
         return b;
@@ -582,13 +737,15 @@ public class DualShockOverlayView extends View implements SensorEventListener {
             btnHideItem.setEnabled(false);
         }
         int spct = Math.round(camSens * 100);
-        txtSensVal.setText("Сенса: " + spct + "%");
+        txtSensVal.setText("Камера: " + spct + "%");
         seekSens.setProgress(Math.max(0, Math.min(475, spct - 25)));
 
+        btnCamMode.setText(pcMouseCam ? "Кам: ПК-Мышь" : "Кам: Стик");
+        btnAimMult.setText("Прицел: " + Math.round(aimSensMult * 100) + "%");
         String gLabel = gyroMode == GYRO_OFF ? "Гиро: Выкл" : (gyroMode == GYRO_AIM ? "Гиро: Прицел" : "Гиро: Всегда");
         btnGyroMode.setText(gLabel);
         int gpct = Math.round(gyroSens * 100);
-        txtGyroVal.setText(gpct + "%");
+        txtGyroVal.setText("Гиро: " + gpct + "%");
         seekGyro.setEnabled(gyroMode != GYRO_OFF);
         seekGyro.setProgress(Math.max(0, Math.min(275, gpct - 25)));
     }
@@ -604,8 +761,8 @@ public class DualShockOverlayView extends View implements SensorEventListener {
             names[i] = hideable.get(i).title;
             checked[i] = hideable.get(i).enabled;
         }
-        new AlertDialog.Builder(getContext())
-            .setTitle("Добавить / Убрать элементы")
+        new AlertDialog.Builder(getContext(), android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Элементы управления")
             .setMultiChoiceItems(names, checked, new DialogInterface.OnMultiChoiceClickListener() {
                 @Override public void onClick(DialogInterface dlg, int which, boolean isChecked) {
                     hideable.get(which).enabled = isChecked;
@@ -765,7 +922,7 @@ public class DualShockOverlayView extends View implements SensorEventListener {
             }
         }
 
-        if (camPointerId != -1 && !editMode) {
+        if (camPointerId != -1 && !editMode && !pcMouseCam) {
             drawStick(canvas, camAnchorX, camAnchorY, getCamMaxR(), camCurX, camCurY, u);
         }
     }
@@ -864,6 +1021,7 @@ public class DualShockOverlayView extends View implements SensorEventListener {
                 dragPointerId = pid;
                 dragOffX = x - hit.cx;
                 dragOffY = y - hit.cy;
+                switchEditorTab(0);
                 updateEditorLabels();
                 invalidate();
             }
@@ -919,7 +1077,7 @@ public class DualShockOverlayView extends View implements SensorEventListener {
             }
             if (hitMask != 0) {
                 if ((hitMask & VIRT_CFG) != 0) { enterEditMode(); return true; }
-                if ((hitMask & VIRT_TOGGLE) != 0) { overlayVisible = false; invalidate(); return true; }
+                if ((hitMask & VIRT_TOGGLE) != 0) { clearActiveInput(); overlayVisible = false; invalidate(); return true; }
 
                 ptrMasks.put(pid, hitMask);
                 if ((hitMask & VIRT_L2) != 0 && (hitMask & VIRT_R2) == 0 && aimDownPid == -1) {
@@ -930,12 +1088,18 @@ public class DualShockOverlayView extends View implements SensorEventListener {
                     aimMoved = false;
                     aimWasLockedAtDown = aimLocked;
                 }
-                if (startsCamDrag && camPointerId == -1) {
+                if (startsCamDrag && x >= getWidth() * 0.44f && camPointerId == -1) {
                     camPointerId = pid;
+                    camFromBtn = true;
+                    camDragActive = false;
+                    camDownX = x;
+                    camDownY = y;
                     camAnchorX = x;
                     camAnchorY = y;
                     camCurX = x;
                     camCurY = y;
+                    camLastX = x;
+                    camLastY = y;
                 }
                 recomputeMask();
                 pushState();
@@ -963,12 +1127,18 @@ public class DualShockOverlayView extends View implements SensorEventListener {
                 return true;
             }
 
-            if (camPointerId == -1 && x >= getWidth() * 0.44f) {
+            if (x >= getWidth() * 0.44f && (camPointerId == -1 || camFromBtn)) {
                 camPointerId = pid;
+                camFromBtn = false;
+                camDragActive = true;
+                camDownX = x;
+                camDownY = y;
                 camAnchorX = x;
                 camAnchorY = y;
                 camCurX = x;
                 camCurY = y;
+                camLastX = x;
+                camLastY = y;
                 invalidate();
                 return true;
             }
@@ -977,6 +1147,7 @@ public class DualShockOverlayView extends View implements SensorEventListener {
 
         if (action == MotionEvent.ACTION_MOVE) {
             boolean changed = false;
+            boolean handled = false;
             for (int i = 0; i < ev.getPointerCount(); i++) {
                 int p = ev.getPointerId(i);
                 float x = ev.getX(i), y = ev.getY(i);
@@ -991,8 +1162,29 @@ public class DualShockOverlayView extends View implements SensorEventListener {
                     aimMoved = true;
                 }
                 if (p == camPointerId) {
-                    updateCameraStick(x, y);
-                    changed = true;
+                    if (pcMouseCam) {
+                        if (!camDragActive) {
+                            float slop = 3.0f * cachedDensity;
+                            if (Math.hypot(x - camDownX, y - camDownY) >= slop) {
+                                camDragActive = true;
+                                camLastX = x;
+                                camLastY = y;
+                            }
+                        } else {
+                            float dx = x - camLastX;
+                            float dy = y - camLastY;
+                            camLastX = x;
+                            camLastY = y;
+                            float d = cachedDensity;
+                            float aimM = ((curMask & VIRT_L2) != 0) ? aimSensMult : 1.0f;
+                            float scale = (1.15f * camSens * aimM) * (2.5f / d);
+                            GameActivity.nativeAddMouseDelta(dx * scale, dy * scale);
+                        }
+                        handled = true;
+                    } else {
+                        updateCameraStick(x, y);
+                        changed = true;
+                    }
                 }
                 if (ptrMasks.indexOfKey(p) >= 0 && p != camPointerId) {
                     int hitMask = 0;
@@ -1001,8 +1193,10 @@ public class DualShockOverlayView extends View implements SensorEventListener {
                             hitMask |= b.mask;
                         }
                     }
-                    ptrMasks.put(p, hitMask);
-                    changed = true;
+                    if (hitMask != ptrMasks.get(p)) {
+                        ptrMasks.put(p, hitMask);
+                        changed = true;
+                    }
                 }
             }
             if (changed) {
@@ -1011,7 +1205,7 @@ public class DualShockOverlayView extends View implements SensorEventListener {
                 invalidate();
                 return true;
             }
-            return false;
+            return handled;
         }
 
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_CANCEL) {
@@ -1034,6 +1228,8 @@ public class DualShockOverlayView extends View implements SensorEventListener {
                 }
                 if (pid == camPointerId) {
                     camPointerId = -1;
+                    camFromBtn = false;
+                    camDragActive = false;
                     touchRx = 0; touchRy = 0;
                     handled = true;
                 }

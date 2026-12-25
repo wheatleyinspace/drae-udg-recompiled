@@ -78,17 +78,28 @@ if [ ! -f "$WRAPPER_JAR" ]; then
 fi
 chmod +x "$P/gradlew"
 
+BUILD_TYPE="${BUILD_TYPE:-debug}"
+if [ "$BUILD_TYPE" = "release" ]; then
+    GRADLE_TASK="assembleRelease"
+    APK_SRC="$P/app/build/outputs/apk/release/app-release.apk"
+    APK_DST="$OUT/pcrecomp-release.apk"
+else
+    GRADLE_TASK="assembleDebug"
+    APK_SRC="$P/app/build/outputs/apk/debug/app-debug.apk"
+    APK_DST="$OUT/pcrecomp.apk"
+fi
+
 # ---------------------------------------------------------------------------
-echo "[3/4] gradle assembleDebug"
+echo "[3/4] gradle $GRADLE_TASK"
 # ---------------------------------------------------------------------------
 GRADLE_USER_HOME="$OUT/.gradle" \
-  bash "$P/gradlew" -p "$P" assembleDebug --console=plain \
+  bash "$P/gradlew" -p "$P" "$GRADLE_TASK" --console=plain \
     --no-daemon \
     -Pandroid.ndkVersion=27.2.12479018
 
 # ---------------------------------------------------------------------------
 echo "[4/4] Копирую APK"
 # ---------------------------------------------------------------------------
-cp "$P/app/build/outputs/apk/debug/app-debug.apk" "$OUT/pcrecomp.apk"
-echo "APK готов: $OUT/pcrecomp.apk"
-ls -lh "$OUT/pcrecomp.apk"
+cp "$APK_SRC" "$APK_DST"
+echo "APK готов: $APK_DST"
+ls -lh "$APK_DST"

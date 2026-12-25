@@ -21,6 +21,8 @@ public class GameActivity extends SDLActivity {
     public static native void nativeSetPadState(
         int buttons, int lx, int ly, int rx, int ry, int lt, int rt);
     public static native void nativeSetCamBoost(float boost);
+    public static native void nativeAddMouseDelta(float dx, float dy);
+    public static native void nativeSetMouseCamEnabled(boolean enabled);
 
     private int lastLayoutW = 0, lastLayoutH = 0;
     private boolean waitingForStoragePerm = false;
@@ -87,9 +89,13 @@ public class GameActivity extends SDLActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (waitingForStoragePerm && Build.VERSION.SDK_INT >= 30 && hasStoragePermission()) {
+        if (waitingForStoragePerm && Build.VERSION.SDK_INT >= 30) {
             waitingForStoragePerm = false;
-            restartApp();
+            if (hasStoragePermission()) {
+                restartApp();
+            } else if (mSurface != null) {
+                mSurface.setVisibility(View.VISIBLE);
+            }
         }
     }
 

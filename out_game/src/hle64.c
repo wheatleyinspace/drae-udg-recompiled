@@ -1073,6 +1073,11 @@ static void get_guest_dir(char *out, size_t n)
     else snprintf(out, n, ".");
 }
 
+static void resolve_win_path(const char *win_path, char *out, size_t n);
+void hle_resolve_path(const char *rel, char *out, size_t n)
+{
+    resolve_win_path(rel, out, n);
+}
 static void resolve_win_path(const char *win_path, char *out, size_t n)
 {
     char norm[512];
@@ -1681,16 +1686,109 @@ static void hle_LoadCursorW(CPU *c)      { RET64(c, 0x6002); }
 static void hle_SetCursor(CPU *c)        { RET64(c, 0x6002); }
 static void hle_ShowCursor(CPU *c)       { RET64(c, 0); }
 static void hle_DrawIcon(CPU *c)         { RET64(c, 1); }
-static void hle_GetCursorPos(CPU *c)     { if (ARG1(c)) wr64(ARG1(c), 0); RET64(c, 1); }
-static void hle_SetCursorPos(CPU *c)     { RET64(c, 1); }
+static pthread_mutex_t g_mouse_mtx = PTHREAD_MUTEX_INITIALIZER;
+static float g_mouse_dx = 0.0f;
+static float g_mouse_dy = 0.0f;
+static int   g_pc_mouse_cam = 1;
+static int   g_mouse_latched_dx = 0;
+static int   g_mouse_latched_dy = 0;
+static int32_t g_mouse_cx = 640;
+static int32_t g_mouse_cy = 360;
+
+JNIEXPORT void JNICALL
+Java_com_wheatleyinspace_draeudg_GameActivity_nativeAddMouseDelta(
+    JNIEnv *env, jclass cls, jfloat dx, jfloat dy)
+{
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_mouse_mtx);
+    g_mouse_dx += (float)dx;
+    g_mouse_dy += (float)dy;
+    pthread_mutex_unlock(&g_mouse_mtx);
+}
+
+JNIEXPORT void JNICALL
+Java_com_wheatleyinspace_draeudg_GameActivity_nativeSetMouseCamEnabled(
+    JNIEnv *env, jclass cls, jboolean enabled)
+{
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_mouse_mtx);
+    g_pc_mouse_cam = enabled ? 1 : 0;
+    if (!enabled) {
+        g_mouse_dx = 0.0f;
+        g_mouse_dy = 0.0f;
+    }
+    pthread_mutex_unlock(&g_mouse_mtx);
+}
+
+int hle_is_mouse_cam_enabled(void)
+{
+    pthread_mutex_lock(&g_mouse_mtx);
+    int en = g_pc_mouse_cam;
+    pthread_mutex_unlock(&g_mouse_mtx);
+    return en;
+}
+
+void hle_consume_mouse_delta(float *out_dx, float *out_dy)
+{
+    pthread_mutex_lock(&g_mouse_mtx);
+    *out_dx = g_mouse_dx;
+    *out_dy = g_mouse_dy;
+    g_mouse_dx = 0.0f;
+    g_mouse_dy = 0.0f;
+    g_mouse_latched_dx = 0;
+    g_mouse_latched_dy = 0;
+    pthread_mutex_unlock(&g_mouse_mtx);
+}
+
+static void hle_GetCursorPos(CPU *c)
+{
+    if (ARG1(c)) {
+        pthread_mutex_lock(&g_mouse_mtx);
+        int dx = (int)g_mouse_dx;
+        int dy = (int)g_mouse_dy;
+        g_mouse_latched_dx = dx;
+        g_mouse_latched_dy = dy;
+        int32_t cx = g_mouse_cx;
+        int32_t cy = g_mouse_cy;
+        pthread_mutex_unlock(&g_mouse_mtx);
+        int32_t px = cx + dx;
+        int32_t py = cy + dy;
+        int32_t max_x = cx * 2 - 2;
+        int32_t max_y = cy * 2 - 2;
+        if (px < 1) px = 1; else if (max_x > 1 && px > max_x) px = max_x;
+        if (py < 1) py = 1; else if (max_y > 1 && py > max_y) py = max_y;
+        wr32(ARG1(c),     (uint32_t)px);
+        wr32(ARG1(c) + 4, (uint32_t)py);
+    }
+    RET64(c, 1);
+}
+static void hle_SetCursorPos(CPU *c)
+{
+    int32_t x = (int32_t)(uint32_t)ARG1(c);
+    int32_t y = (int32_t)(uint32_t)ARG2(c);
+    pthread_mutex_lock(&g_mouse_mtx);
+    if (x > 16 && y > 16) {
+        g_mouse_cx = x;
+        g_mouse_cy = y;
+    }
+    if (g_mouse_latched_dx != 0 || g_mouse_latched_dy != 0) {
+        g_mouse_dx -= (float)g_mouse_latched_dx;
+        g_mouse_dy -= (float)g_mouse_latched_dy;
+        g_mouse_latched_dx = 0;
+        g_mouse_latched_dy = 0;
+    }
+    pthread_mutex_unlock(&g_mouse_mtx);
+    RET64(c, 1);
+}
 static void hle_ScreenToClient(CPU *c)   { RET64(c, 1); }
 static void hle_ClientToScreen(CPU *c)   { RET64(c, 1); }
 /* ---- Virtual PS4 DualShock 4 + Physical SDL_GameController -> XInput ---- */
-static volatile uint32_t g_pad_pkt = 1;
-static volatile uint16_t g_pad_btns = 0;
-static volatile int16_t  g_pad_lx = 0, g_pad_ly = 0, g_pad_rx = 0, g_pad_ry = 0;
-static volatile uint8_t  g_pad_lt = 0, g_pad_rt = 0;
-static volatile int      g_xinput_seen = 0;
+static pthread_mutex_t g_pad_mtx = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t g_pad_pkt = 1;
+static uint16_t g_pad_btns = 0;
+static int16_t  g_pad_lx = 0, g_pad_ly = 0, g_pad_rx = 0, g_pad_ry = 0;
+static uint8_t  g_pad_lt = 0, g_pad_rt = 0;
+static volatile int g_xinput_seen = 0;
 
 JNIEXPORT void JNICALL
 Java_com_wheatleyinspace_draeudg_GameActivity_nativeSetPadState(
@@ -1698,6 +1796,7 @@ Java_com_wheatleyinspace_draeudg_GameActivity_nativeSetPadState(
     jint buttons, jint lx, jint ly, jint rx, jint ry, jint lt, jint rt)
 {
     (void)env; (void)cls;
+    pthread_mutex_lock(&g_pad_mtx);
     g_pad_btns = (uint16_t)(buttons & 0xFFFF);
     g_pad_lx   = (int16_t)lx;
     g_pad_ly   = (int16_t)ly;
@@ -1705,7 +1804,8 @@ Java_com_wheatleyinspace_draeudg_GameActivity_nativeSetPadState(
     g_pad_ry   = (int16_t)ry;
     g_pad_lt   = (uint8_t)lt;
     g_pad_rt   = (uint8_t)rt;
-    __sync_fetch_and_add(&g_pad_pkt, 1);
+    g_pad_pkt++;
+    pthread_mutex_unlock(&g_pad_mtx);
 }
 
 extern volatile float g_rstick_cam_mult;
@@ -2024,6 +2124,10 @@ static void hle_XInputGetState(CPU *c)
         RET64(c, 1167); /* ERROR_DEVICE_NOT_CONNECTED */
         return;
     }
+    if (g_sdl_gc && !SDL_GameControllerGetAttached(g_sdl_gc)) {
+        SDL_GameControllerClose(g_sdl_gc);
+        g_sdl_gc = NULL;
+    }
     if (!g_sdl_gc && (SDL_WasInit(SDL_INIT_GAMECONTROLLER) || SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) == 0)) {
         for (int i = 0; i < SDL_NumJoysticks(); i++) {
             if (SDL_IsGameController(i)) {
@@ -2033,9 +2137,12 @@ static void hle_XInputGetState(CPU *c)
         }
     }
 
+    pthread_mutex_lock(&g_pad_mtx);
+    uint32_t pkt = g_pad_pkt;
     uint16_t btns = g_pad_btns;
     uint8_t lt = g_pad_lt, rt = g_pad_rt;
     int16_t lx = g_pad_lx, ly = g_pad_ly, rx = g_pad_rx, ry = g_pad_ry;
+    pthread_mutex_unlock(&g_pad_mtx);
 
     if (g_sdl_gc && SDL_GameControllerGetAttached(g_sdl_gc)) {
         if (SDL_GameControllerGetButton(g_sdl_gc, SDL_CONTROLLER_BUTTON_DPAD_UP))    btns |= 0x0001;
@@ -2057,9 +2164,11 @@ static void hle_XInputGetState(CPU *c)
         if (glt > lt) lt = (uint8_t)glt;
         if (grt > rt) rt = (uint8_t)grt;
         int16_t glx = SDL_GameControllerGetAxis(g_sdl_gc, SDL_CONTROLLER_AXIS_LEFTX);
-        int16_t gly = -SDL_GameControllerGetAxis(g_sdl_gc, SDL_CONTROLLER_AXIS_LEFTY);
+        int32_t gly_i = -(int32_t)SDL_GameControllerGetAxis(g_sdl_gc, SDL_CONTROLLER_AXIS_LEFTY);
+        int16_t gly = (int16_t)(gly_i > 32767 ? 32767 : gly_i);
         int16_t grx = SDL_GameControllerGetAxis(g_sdl_gc, SDL_CONTROLLER_AXIS_RIGHTX);
-        int16_t gry = -SDL_GameControllerGetAxis(g_sdl_gc, SDL_CONTROLLER_AXIS_RIGHTY);
+        int32_t gry_i = -(int32_t)SDL_GameControllerGetAxis(g_sdl_gc, SDL_CONTROLLER_AXIS_RIGHTY);
+        int16_t gry = (int16_t)(gry_i > 32767 ? 32767 : gry_i);
         if (abs(glx) > abs(lx)) lx = glx;
         if (abs(gly) > abs(ly)) ly = gly;
         if (abs(grx) > abs(rx)) rx = grx;
@@ -2067,7 +2176,7 @@ static void hle_XInputGetState(CPU *c)
     }
 
     if (p_state) {
-        wr32(p_state + 0,  g_pad_pkt);
+        wr32(p_state + 0,  pkt);
         wr16(p_state + 4,  btns);
         wr8(p_state + 6,   lt);
         wr8(p_state + 7,   rt);

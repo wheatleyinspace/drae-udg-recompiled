@@ -23,6 +23,7 @@ static struct { uint64_t vtbl[16]; } g_client_vtbl;
 static struct { uint64_t *vptr; } g_mm_enum, g_mm_dev, g_audio_client, g_render_client;
 
 static SDL_AudioDeviceID g_audio_dev = 0;
+static pthread_mutex_t g_dev_mtx = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t g_audio_rate = 48000;
 static int      g_audio_is_float = 0;
 static uint32_t g_frame_bytes = 8;
@@ -44,6 +45,7 @@ static uint32_t g_mov_src_rate = 48000;
 static uint64_t g_mov_played_out_frames = 0;
 static double   g_mov_resamp_pos = 0.0;
 static volatile int g_mov_active = 0;
+static volatile int g_mov_paused = 0;
 
 void wasapi_movie_start(int src_rate)
 {
@@ -54,7 +56,15 @@ void wasapi_movie_start(int src_rate)
     g_mov_src_rate = (src_rate > 0) ? (uint32_t)src_rate : 48000;
     g_mov_played_out_frames = 0;
     g_mov_resamp_pos = 0.0;
+    g_mov_paused = 0;
     g_mov_active = 1;
+    pthread_mutex_unlock(&g_mov_mtx);
+}
+
+void wasapi_movie_set_paused(int paused)
+{
+    pthread_mutex_lock(&g_mov_mtx);
+    g_mov_paused = paused ? 1 : 0;
     pthread_mutex_unlock(&g_mov_mtx);
 }
 
@@ -62,6 +72,7 @@ void wasapi_movie_stop(void)
 {
     pthread_mutex_lock(&g_mov_mtx);
     g_mov_active = 0;
+    g_mov_paused = 0;
     g_mov_count = 0;
     pthread_mutex_unlock(&g_mov_mtx);
 }
@@ -110,13 +121,15 @@ static void *wasapi_pump_thread(void *arg)
 {
     (void)arg;
     while (g_pump_running) {
+        uint64_t ev = 0;
+        pthread_mutex_lock(&g_dev_mtx);
         if (g_audio_started && g_audio_event && g_audio_dev) {
             uint32_t q = SDL_GetQueuedAudioSize(g_audio_dev);
             uint32_t max_bytes = g_buffer_frames * g_frame_bytes;
-            if (q < max_bytes) {
-                hle_signal_event(g_audio_event);
-            }
+            if (q < max_bytes) ev = g_audio_event;
         }
+        pthread_mutex_unlock(&g_dev_mtx);
+        if (ev) hle_signal_event(ev);
         usleep(5000); /* 5 ms */
     }
     return NULL;
@@ -188,10 +201,12 @@ static void ac_initialize(CPU *c)
     if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO)) {
         SDL_InitSubSystem(SDL_INIT_AUDIO);
     }
+    pthread_mutex_lock(&g_dev_mtx);
     if (g_audio_dev) {
         SDL_CloseAudioDevice(g_audio_dev);
         g_audio_dev = 0;
     }
+    pthread_mutex_unlock(&g_dev_mtx);
 
     SDL_AudioSpec want = {0}, have = {0};
     want.freq     = (int)rate;
@@ -335,24 +350,27 @@ static void rc_get_buffer(CPU *c)
 
 static void rc_release_buffer(CPU *c)
 {
-    static uint32_t s_rel_cnt = 0;
     uint32_t frames = (uint32_t)ARG2(c);
     uint32_t flags  = (uint32_t)ARG3(c);
-    if (frames > 0 && g_audio_dev && g_scratch_buf) {
+    if (frames > 0 && g_audio_dev && g_scratch_buf && g_frame_bytes > 0) {
+        uint32_t max_frames = g_scratch_cap / g_frame_bytes;
+        if (frames > max_frames) frames = max_frames;
         uint32_t bytes = frames * g_frame_bytes;
         if (flags & 2u) memset(g_scratch_buf, 0, bytes);
 
-        if (g_mov_active) {
+        if (g_mov_active && !g_mov_paused) {
             pthread_mutex_lock(&g_mov_mtx);
-            if (g_mov_active && g_mov_count > 0) {
+            if (g_mov_active && !g_mov_paused && g_mov_count > 0) {
                 double step = (double)g_mov_src_rate / (double)(g_audio_rate ? g_audio_rate : 48000);
-                uint32_t consumed = 0;
+                uint32_t mixed_frames = 0;
                 for (uint32_t i = 0; i < frames; i++) {
                     uint32_t idx = (uint32_t)g_mov_resamp_pos;
                     if (idx >= g_mov_count) break;
+                    double frac = g_mov_resamp_pos - (double)idx;
                     uint32_t r0 = (g_mov_rpos + idx) % MOVIE_RING_FRAMES;
-                    int32_t ml = g_mov_ring[r0 * 2 + 0];
-                    int32_t mr = g_mov_ring[r0 * 2 + 1];
+                    uint32_t r1 = (idx + 1 < g_mov_count) ? ((g_mov_rpos + idx + 1) % MOVIE_RING_FRAMES) : r0;
+                    int32_t ml = (int32_t)((double)g_mov_ring[r0 * 2 + 0] * (1.0 - frac) + (double)g_mov_ring[r1 * 2 + 0] * frac);
+                    int32_t mr = (int32_t)((double)g_mov_ring[r0 * 2 + 1] * (1.0 - frac) + (double)g_mov_ring[r1 * 2 + 1] * frac);
                     if (g_audio_is_float && g_frame_bytes == 8) {
                         float *fbuf = (float *)g_scratch_buf;
                         fbuf[i * 2 + 0] += (float)ml / 32768.0f;
@@ -367,31 +385,19 @@ static void rc_release_buffer(CPU *c)
                         sbuf[i * 2 + 1] = (int16_t)r;
                     }
                     g_mov_resamp_pos += step;
+                    mixed_frames++;
                 }
-                consumed = (uint32_t)g_mov_resamp_pos;
+                uint32_t consumed = (uint32_t)g_mov_resamp_pos;
                 if (consumed > g_mov_count) consumed = g_mov_count;
                 g_mov_rpos = (g_mov_rpos + consumed) % MOVIE_RING_FRAMES;
                 g_mov_count -= consumed;
                 g_mov_resamp_pos -= (double)consumed;
+                g_mov_played_out_frames += mixed_frames;
             }
-            g_mov_played_out_frames += frames;
             pthread_mutex_unlock(&g_mov_mtx);
         }
 
-        int rc = SDL_QueueAudio(g_audio_dev, g_scratch_buf, bytes);
-        if (s_rel_cnt < 5 || (s_rel_cnt % 200) == 0) {
-            int max_abs = 0;
-            if (g_frame_bytes == 4) {
-                const int16_t *s = (const int16_t *)g_scratch_buf;
-                for (uint32_t i = 0; i < frames * 2; i++) {
-                    int v = s[i] < 0 ? -s[i] : s[i];
-                    if (v > max_abs) max_abs = v;
-                }
-            }
-            WASAPI_LOGI("ReleaseBuffer #%u: frames=%u flags=%#x rc=%d queued=%u peak=%d",
-                        s_rel_cnt, frames, flags, rc, SDL_GetQueuedAudioSize(g_audio_dev), max_abs);
-        }
-        s_rel_cnt++;
+        SDL_QueueAudio(g_audio_dev, g_scratch_buf, bytes);
     }
     RET64(c, 0);
 }
